@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.kvs.core.tenancy.TenantContext;
 import com.kvs.crm.contact.entity.Contact;
 import com.kvs.crm.contact.service.ContactService;
+import com.kvs.crm.contact.service.OptOutService;
 import com.kvs.crm.inbox.entity.Conversation;
 import com.kvs.crm.inbox.entity.Message;
 import com.kvs.crm.inbox.repo.ConversationRepository;
@@ -60,13 +61,16 @@ public class WhatsAppInboundProcessor {
     private final ApplicationEventPublisher events;
     private final LeadBranch leadBranch;
     private final BotSettingsService settings;
+    private final OptOutService optOut;
 
     public WhatsAppInboundProcessor(LeadBranch leadBranch, JdbcTemplate jdbc, ContactService contacts, ConversationService conversations,
                                     ConversationRepository conversationRepository, MessageRepository messages, LeadService leads,
                                     RoutingEngine routing, Clock clock, BotService bot, BusinessHours hours,
-                                    ContactMessenger messenger, ApplicationEventPublisher events, BotSettingsService settings) {
+                                    ContactMessenger messenger, ApplicationEventPublisher events, BotSettingsService settings,
+                                    OptOutService optOut) {
         this.settings = settings;
         this.leadBranch = leadBranch;
+        this.optOut = optOut;
         this.jdbc = jdbc;
         this.contacts = contacts;
         this.conversations = conversations;
@@ -118,6 +122,12 @@ public class WhatsAppInboundProcessor {
         stored.setMessageId(messageId);
         stored.setStatus("delivered");
         messages.save(stored);
+        // STOP / बंद leaves the customer out of later broadcasts; START brings them back (plan 17). The message still
+        // reaches the rep as usual.
+        OptOutService.Change optChange = optOut.onCustomerText(contact.getId(), content.text(), clock.instant());
+        if (optChange != OptOutService.Change.NONE) {
+            log.info("Contact {} {} broadcasts", contact.getId(), optChange == OptOutService.Change.OPTED_OUT ? "opted out of" : "opted back in to");
+        }
 
         Instant now = Instant.now();
         conversation.setLastMessageText(content.summary());

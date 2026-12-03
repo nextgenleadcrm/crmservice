@@ -147,6 +147,15 @@ class WhatsAppInboundIT {
     }
 
     @Test
+    void stopOptsTheCustomerOutOfBroadcastsAndStillReachesTheRep() throws Exception {
+        runJob(store(message("wamid.S1", "919900000111", "Ravi Kumar", "Hi")));
+        runJob(store(message("wamid.S2", "919900000111", "Ravi Kumar", "STOP")));
+
+        assertThat(jdbc.queryForObject("SELECT opted_out_at IS NOT NULL FROM " + SCHEMA + ".contacts", Boolean.class)).isTrue();
+        assertThat(count("messages")).isEqualTo(2);
+    }
+
+    @Test
     void existingOpenLeadIsReusedAndNewMessageJoinsTheConversation() throws Exception {
         runJob(store(message("wamid.B1", "919900000111", "Ravi Kumar", "Hi")));
         runJob(store(message("wamid.B2", "919900000111", "Ravi Kumar", "Still interested")));
