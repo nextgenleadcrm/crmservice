@@ -97,6 +97,15 @@ crm:
     # Tokens are saved per number in Settings. The base URL changes only in tests (a fake Meta server).
     graph-version: ${WA_GRAPH_VERSION:v25.0}
     base-url: https://graph.facebook.com
+  broadcast:
+    # WhatsApp broadcasts (docs/plans/17-broadcasts.md). The tick starts due broadcasts and marks finished ones sent.
+    scheduler-enabled: true
+    # Most recipients per broadcast while the number is new (decision 6); raise it as Meta's messaging tier grows
+    max-recipients: ${BROADCAST_MAX_RECIPIENTS:250}
+    # Messages a second from one number (Meta allows 80)
+    per-second: 20
+    # First wait when Meta says "too fast"; it doubles, triples ... on each try of the same message
+    throttle-wait-ms: 2000
   booking:
     # Doctor appointments (docs/plans/08-appointment-booking.md). Reminders stay off until Meta approves the templates.
     reminders-enabled: ${BOOKING_REMINDERS_ENABLED:false}

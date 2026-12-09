@@ -2,6 +2,7 @@ package com.kvs.crm.channel.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.kvs.core.tenancy.TenantContext;
+import com.kvs.crm.campaign.service.BroadcastStatusListener;
 import com.kvs.crm.contact.entity.Contact;
 import com.kvs.crm.contact.service.ContactService;
 import com.kvs.crm.contact.service.OptOutService;
@@ -28,6 +29,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -62,13 +64,16 @@ public class WhatsAppInboundProcessor {
     private final LeadBranch leadBranch;
     private final BotSettingsService settings;
     private final OptOutService optOut;
+    /** Broadcast statuses and replies (plan 17); campaign tables are only touched through it */
+    private final BroadcastStatusListener broadcasts;
 
     public WhatsAppInboundProcessor(LeadBranch leadBranch, JdbcTemplate jdbc, ContactService contacts, ConversationService conversations,
                                     ConversationRepository conversationRepository, MessageRepository messages, LeadService leads,
                                     RoutingEngine routing, Clock clock, BotService bot, BusinessHours hours,
                                     ContactMessenger messenger, ApplicationEventPublisher events, BotSettingsService settings,
-                                    OptOutService optOut) {
+                                    OptOutService optOut, BroadcastStatusListener broadcasts) {
         this.settings = settings;
+        this.broadcasts = broadcasts;
         this.leadBranch = leadBranch;
         this.optOut = optOut;
         this.jdbc = jdbc;
@@ -144,7 +149,15 @@ public class WhatsAppInboundProcessor {
         conversationRepository.save(conversation);
 
         Instant at = clock.instant();
-        LeadService.Opened opened = leads.open(contact, conversation.getId(), branch, "WHATSAPP", phoneNumberId, referralSource(message));
+        // A message within 7 days of a broadcast answers it: a lead it opens is credited to the broadcast (an ad click
+        // keeps its own source), and the recipient row keeps the lead (plan 17, Phase 3)
+        Optional<BroadcastStatusListener.Reply> broadcastReply = broadcasts.replyTo(contact.getId(), at);
+        String source = referralSource(message);
+        if (source == null && broadcastReply.isPresent()) {
+            source = broadcastReply.get().source();
+        }
+        LeadService.Opened opened = leads.open(contact, conversation.getId(), branch, "WHATSAPP", phoneNumberId, source);
+        broadcastReply.ifPresent(reply -> broadcasts.credit(reply, opened.deal().getId(), at));
         if (opened.created()) {
             // A new lead: the bot qualifies it first (it routes when the bot is done), or routes it now if the bot cannot start
             conversationRepository.flush(); // the bot and routing read and write these rows with plain SQL
@@ -216,6 +229,10 @@ public class WhatsAppInboundProcessor {
         if (messageId == null || next == null) {
             return;
         }
+        // A broadcast message's row moves too, whether or not the customer has a thread to store it in
+        JsonNode firstError = status.path("errors").path(0);
+        broadcasts.onStatus(messageId, next, statusTime(status), firstError.path("code").isInt() ? firstError.path("code").asInt() : null,
+                field(firstError, "title"));
         messages.findByMessageId(messageId).ifPresent(m -> {
             if ("failed".equals(next)) {
                 if (!"read".equals(m.getStatus())) {
@@ -235,6 +252,16 @@ public class WhatsAppInboundProcessor {
                 messages.save(m);
             }
         });
+    }
+
+    /** When Meta says the status happened (its timestamp, in epoch seconds), or now when it gives none */
+    private Instant statusTime(JsonNode status) {
+        String ts = field(status, "timestamp");
+        try {
+            return ts == null ? clock.instant() : Instant.ofEpochSecond(Long.parseLong(ts));
+        } catch (NumberFormatException e) {
+            return clock.instant();
+        }
     }
 
     private static String referralSource(JsonNode message) {

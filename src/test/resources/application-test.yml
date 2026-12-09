@@ -27,6 +27,13 @@ crm:
     scheduler-enabled: false
   monitor:
     scheduler-enabled: false
+  broadcast:
+    # Tests drive the broadcast tick and the send job themselves, without waiting between messages
+    scheduler-enabled: false
+    # Small, so BroadcastSendIT can test the size limit with 4 contacts
+    max-recipients: 3
+    per-second: 1000
+    throttle-wait-ms: 1
   booking:
     # Tests drive the reminder tick themselves (ReminderService)
     reminders-enabled: false

@@ -8,9 +8,18 @@ import com.kvs.crm.campaign.service.AudienceQuery.Audience;
 import com.kvs.crm.campaign.service.AudienceQuery.Count;
 import com.kvs.crm.channel.service.TemplateService;
 import com.kvs.crm.channel.service.TemplateService.Template;
+import com.kvs.core.messaging.JobQueue;
+import com.kvs.crm.campaign.job.BroadcastSendJob;
+import com.kvs.crm.campaign.service.AudienceQuery.Member;
+import com.kvs.crm.routing.service.BusinessHours;
 import com.kvs.crm.web.ApiException;
+import com.kvs.crm.notification.service.LiveEvent;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -24,8 +33,12 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Broadcasts (docs/plans/17-broadcasts.md). Phase 1: drafts and the audience preview. Sending comes in Phase 2.
- * Managers and admins only. Everyone with access sees every broadcast; only its creator (or an admin) changes a draft.
+ * Broadcasts (docs/plans/17-broadcasts.md): drafts, the audience preview, and sending (Phase 2). Managers and admins
+ * only. Everyone with access sees every broadcast; only its creator (or an admin) changes, sends, cancels or retries it.
+ *
+ * <p>Sending: {@link #send} resolves the audience once, writes one {@code broadcast_recipient} row per contact with its
+ * template values frozen, sets the broadcast to {@code sending} and queues the first {@link BroadcastSendJob}, all in one
+ * transaction. Each job sends one batch and queues the next; the last one (or {@link BroadcastTick}) marks it sent.
  */
 @Service
 public class BroadcastService {
@@ -43,15 +56,24 @@ public class BroadcastService {
     private final TemplateService templates;
     private final ObjectMapper json;
     private final Clock clock;
+    private final JobQueue jobs;
+    private final BusinessHours hours;
+    private final int maxRecipients;
+    private final ApplicationEventPublisher events;
 
     public BroadcastService(JdbcTemplate jdbc, LeadAccess access, AudienceQuery audiences, TemplateService templates,
-                            ObjectMapper json, Clock clock) {
+                            ObjectMapper json, Clock clock, JobQueue jobs, BusinessHours hours, ApplicationEventPublisher events,
+                            @Value("${crm.broadcast.max-recipients:250}") int maxRecipients) {
+        this.events = events;
         this.jdbc = jdbc;
         this.access = access;
         this.audiences = audiences;
         this.templates = templates;
         this.json = json;
         this.clock = clock;
+        this.jobs = jobs;
+        this.hours = hours;
+        this.maxRecipients = maxRecipients;
     }
 
     // ---- Preview ----
@@ -145,6 +167,307 @@ public class BroadcastService {
         jdbc.update("DELETE FROM broadcast WHERE id = ?", id);
     }
 
+    // ---- Sending (Phase 2) ----
+
+    /** Recipients a sent row waits before an unconfirmed send is given up as failed (a send never takes this long) */
+    static final java.time.Duration UNCONFIRMED_AFTER = java.time.Duration.ofMinutes(10);
+
+    /** What one broadcast row holds that sending needs, read under a row lock */
+    record State(UUID id, String status, UUID createdBy, UUID templateId, String phoneNumberId, String audience) {
+    }
+
+    /**
+     * Send now. Inside business hours it starts at once; outside them it waits for the next opening (status scheduled),
+     * and {@link BroadcastTick} starts it then, so replies come in while reps are at work.
+     */
+    @Transactional
+    public Map<String, Object> send(UserRef caller, UUID id) {
+        access.requireManager(caller);
+        State state = lock(id);
+        requireOwner(caller, state.createdBy());
+        if (!"draft".equals(state.status()) && !"scheduled".equals(state.status())) {
+            throw ApiException.conflict("not_sendable", "Only a draft or a scheduled broadcast can be sent");
+        }
+        Instant now = clock.instant();
+        if (!hours.isOpen(now)) {
+            jdbc.update("UPDATE broadcast SET status = 'scheduled', scheduled_at = ?, updated_at = ? WHERE id = ?",
+                    Timestamp.from(hours.nextOpening(now)), Timestamp.from(now), id);
+            return find(id);
+        }
+        start(state, creator(state.createdBy()), now);
+        return find(id);
+    }
+
+    /**
+     * Schedules a draft (or moves a scheduled one) to a time in the future. The audience is resolved when it starts, not
+     * now. A time outside business hours is kept: the tick starts it at the next opening after it.
+     */
+    @Transactional
+    public Map<String, Object> schedule(UserRef caller, UUID id, Instant at) {
+        access.requireManager(caller);
+        State state = lock(id);
+        requireOwner(caller, state.createdBy());
+        if (!"draft".equals(state.status()) && !"scheduled".equals(state.status())) {
+            throw ApiException.conflict("not_schedulable", "Only a draft or a scheduled broadcast can be scheduled");
+        }
+        Instant now = clock.instant();
+        if (at == null || !at.isAfter(now)) {
+            throw ApiException.badRequest("bad_time", "Choose a time in the future");
+        }
+        sendableTemplate(state.templateId(), state.phoneNumberId());
+        jdbc.update("UPDATE broadcast SET status = 'scheduled', scheduled_at = ?, updated_at = ? WHERE id = ?",
+                Timestamp.from(at), Timestamp.from(now), id);
+        return find(id);
+    }
+
+    /**
+     * Starts a scheduled broadcast that is due, as its creator (the tick has no signed-in user). The caller checks business
+     * hours. Throws ApiException when it can't start; the tick decides what that means.
+     */
+    @Transactional
+    public void startScheduled(UUID id, Instant now) {
+        State state = lock(id);
+        if (!"scheduled".equals(state.status())) {
+            return;
+        }
+        start(state, creator(state.createdBy()), now);
+    }
+
+    /** A scheduled broadcast that can never start (no template, nobody left in the audience) fails with the reason */
+    @Transactional
+    public void failScheduled(UUID id, String reason, Instant now) {
+        jdbc.update("UPDATE broadcast SET status = 'failed', paused_reason = ?, finished_at = ?, updated_at = ? "
+                + "WHERE id = ? AND status = 'scheduled'", reason, Timestamp.from(now), Timestamp.from(now), id);
+    }
+
+    /**
+     * Creates the recipient rows the first time (a retry or a resume finds them made), sets the broadcast sending and
+     * queues the first batch. Runs inside the caller's transaction with the broadcast row locked.
+     */
+    private void start(State state, UserRef creator, Instant now) {
+        Template template = sendableTemplate(state.templateId(), state.phoneNumberId());
+        Integer existing = jdbc.queryForObject("SELECT count(*) FROM broadcast_recipient WHERE broadcast_id = ?", Integer.class, state.id());
+        int total = existing == null ? 0 : existing;
+        if (total == 0) {
+            total = createRecipients(state, template, creator, now);
+        }
+        try {
+            jdbc.update("UPDATE broadcast SET status = 'sending', started_at = COALESCE(started_at, ?), finished_at = NULL, "
+                            + "paused_reason = NULL, total_recipients = ?, updated_at = ? WHERE id = ?",
+                    Timestamp.from(now), total, Timestamp.from(now), state.id());
+        } catch (DuplicateKeyException e) {
+            // ux_broadcast_one_sending: one broadcast sends at a time per tenant
+            throw ApiException.conflict("another_sending", "Another broadcast is sending. Wait until it finishes.");
+        }
+        // A new round per start, so a retry's batches never share a key with the first pass (a time could repeat)
+        queue(state.id(), java.util.concurrent.ThreadLocalRandom.current().nextLong(Long.MAX_VALUE), 0);
+    }
+
+    /** One row per contact who receives it, with the values frozen now, so a retry sends what the first pass would have */
+    private int createRecipients(State state, Template template, UserRef creator, Instant now) {
+        boolean marketing = "MARKETING".equals(template.category());
+        List<Member> members = audiences.members(creator, readAudience(state.audience()), marketing, maxRecipients + 1);
+        if (members.isEmpty()) {
+            throw ApiException.conflict("empty_audience", "Nobody in this audience can receive it now");
+        }
+        if (members.size() > maxRecipients) {
+            throw ApiException.conflict("too_many_recipients",
+                    "A broadcast can go to at most " + maxRecipients + " people for now. Narrow the audience.");
+        }
+        String tenant = tenant();
+        Timestamp at = Timestamp.from(now);
+        for (Member m : members) {
+            List<String> params = templates.fill(template, sources(m.contactId(), creator)).params();
+            jdbc.update("INSERT INTO broadcast_recipient (tenant_id, broadcast_id, contact_id, phone, params, created_at) "
+                    + "VALUES (?, ?, ?, ?, CAST(? AS jsonb), ?)", tenant, state.id(), m.contactId(), m.phone(), writeJson(params), at);
+        }
+        return members.size();
+    }
+
+    /** Queues one batch. The key makes a second copy of the same batch a no-op. */
+    public void queue(UUID broadcastId, long round, int seq) {
+        jobs.enqueue(BroadcastSendJob.TYPE, new BroadcastSendJob.Payload(broadcastId.toString(), round, seq),
+                broadcastId + ":" + round + ":" + seq, BroadcastSendJob.MAX_ATTEMPTS);
+    }
+
+    /** Scheduled, sending or paused → cancelled. Rows not yet sent stay pending and are never sent. */
+    @Transactional
+    public Map<String, Object> cancel(UserRef caller, UUID id) {
+        access.requireManager(caller);
+        State state = lock(id);
+        requireOwner(caller, state.createdBy());
+        if (!List.of("scheduled", "sending", "paused").contains(state.status())) {
+            throw ApiException.conflict("not_cancellable", "Only a scheduled, sending or paused broadcast can be cancelled");
+        }
+        Timestamp now = Timestamp.from(clock.instant());
+        jdbc.update("UPDATE broadcast SET status = 'cancelled', finished_at = ?, updated_at = ? WHERE id = ?", now, now, id);
+        return find(id);
+    }
+
+    /**
+     * Sends again the failed rows whose error can succeed later (SendError.retryable; the marketing limit only after 24
+     * hours), and, for a paused broadcast, the rows it had not reached. Refused when there is nothing to send.
+     */
+    @Transactional
+    public Map<String, Object> retryFailed(UserRef caller, UUID id) {
+        access.requireManager(caller);
+        State state = lock(id);
+        requireOwner(caller, state.createdBy());
+        if (!"sent".equals(state.status()) && !"paused".equals(state.status())) {
+            throw ApiException.conflict("not_retryable", "Only a sent or paused broadcast can be retried");
+        }
+        Instant now = clock.instant();
+        int reset = jdbc.update("UPDATE broadcast_recipient SET status = 'pending', sent_at = NULL, error_code = NULL, error_title = NULL "
+                        + "WHERE broadcast_id = ? AND status = 'failed' AND error_code = ANY(CAST(? AS int[])) "
+                        + "AND (error_code <> ? OR sent_at < ?)", id, intArray(SendError.RETRYABLE), SendError.MARKETING_LIMIT,
+                Timestamp.from(now.minus(SendError.MARKETING_LIMIT_WAIT)));
+        Integer pending = jdbc.queryForObject("SELECT count(*) FROM broadcast_recipient WHERE broadcast_id = ? AND status = 'pending' "
+                + "AND sent_at IS NULL", Integer.class, id);
+        if (reset == 0 && (pending == null || pending == 0)) {
+            throw ApiException.conflict("nothing_to_retry", "No failed message can be sent again now");
+        }
+        if (!hours.isOpen(now)) {
+            jdbc.update("UPDATE broadcast SET status = 'scheduled', scheduled_at = ?, paused_reason = NULL, updated_at = ? WHERE id = ?",
+                    Timestamp.from(hours.nextOpening(now)), Timestamp.from(now), id);
+            return find(id);
+        }
+        start(state, creator(state.createdBy()), now);
+        return find(id);
+    }
+
+    /** Marks a sending broadcast sent once no row is left to send. Called by the last batch and by the tick. */
+    public boolean finishIfDone(UUID id, Instant now) {
+        return jdbc.update("UPDATE broadcast SET status = 'sent', finished_at = ?, updated_at = ? WHERE id = ? AND status = 'sending' "
+                + "AND NOT EXISTS (SELECT 1 FROM broadcast_recipient WHERE broadcast_id = ? AND status = 'pending')",
+                Timestamp.from(now), Timestamp.from(now), id, id) > 0;
+    }
+
+    /**
+     * Tells managers and admins how far a broadcast has got (SSE {@code broadcast.progress}: id, status, sent, failed,
+     * pending). The send job calls it at most every 2 seconds and after each batch; sent counts every row that went out.
+     */
+    public void publishProgress(UUID id) {
+        List<Map<String, Object>> rows = jdbc.query("SELECT b.status, "
+                + "count(r.id) FILTER (WHERE r.status IN ('sent','delivered','read','replied')) AS sent, "
+                + "count(r.id) FILTER (WHERE r.status = 'failed') AS failed, "
+                + "count(r.id) FILTER (WHERE r.status = 'pending') AS pending "
+                + "FROM broadcast b LEFT JOIN broadcast_recipient r ON r.broadcast_id = b.id WHERE b.id = ? GROUP BY b.status",
+                (rs, i) -> {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("id", id);
+                    m.put("status", rs.getString("status"));
+                    m.put("sent", rs.getInt("sent"));
+                    m.put("failed", rs.getInt("failed"));
+                    m.put("pending", rs.getInt("pending"));
+                    return m;
+                }, id);
+        if (!rows.isEmpty()) {
+            events.publishEvent(LiveEvent.toManagers(tenant(), "broadcast.progress", rows.get(0)));
+        }
+    }
+
+    /** Stops a sending broadcast with the reason the sender sees (a broken template or token) */
+    public void pause(UUID id, String reason, Instant now) {
+        jdbc.update("UPDATE broadcast SET status = 'paused', paused_reason = ?, updated_at = ? WHERE id = ? AND status = 'sending'",
+                reason, Timestamp.from(now), id);
+    }
+
+    /**
+     * Rows whose send started long ago and never got a Meta id: the service stopped between asking Meta and writing the
+     * answer. Meta may or may not have sent it, so it is not sent again (nobody gets it twice); it is failed as
+     * {@link SendError#NOT_CONFIRMED}, which "Retry failed" leaves alone.
+     */
+    public int failUnconfirmed(Instant now) {
+        return jdbc.update("UPDATE broadcast_recipient SET status = 'failed', error_title = ? WHERE status = 'pending' "
+                        + "AND message_id IS NULL AND sent_at < ?", SendError.NOT_CONFIRMED,
+                Timestamp.from(now.minus(UNCONFIRMED_AFTER)));
+    }
+
+    /** The recipients of one broadcast, newest status first, optionally of one status; phones masked */
+    public Map<String, Object> recipients(UserRef caller, UUID id, String status, int page, int size) {
+        access.requireManager(caller);
+        find(id);
+        int pageSize = Math.max(1, Math.min(size, 100));
+        int offset = Math.max(0, page) * pageSize;
+        boolean filtered = status != null && !status.isBlank();
+        String where = " WHERE br.broadcast_id = ?" + (filtered ? " AND br.status = ?" : "");
+        List<Object> args = new java.util.ArrayList<>(List.of(id));
+        if (filtered) {
+            args.add(status);
+        }
+        Integer total = jdbc.queryForObject("SELECT count(*) FROM broadcast_recipient br" + where, Integer.class, args.toArray());
+        args.add(pageSize);
+        args.add(offset);
+        List<Map<String, Object>> rows = jdbc.query("SELECT br.id, br.contact_id, c.name, br.phone, br.status, br.error_code, "
+                + "br.error_title, br.sent_at, br.delivered_at, br.read_at, br.replied_at, br.deal_id FROM broadcast_recipient br "
+                + "LEFT JOIN contacts c ON c.id = br.contact_id" + where + " ORDER BY c.name NULLS LAST, br.id LIMIT ? OFFSET ?",
+                (rs, i) -> {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("id", rs.getObject("id", UUID.class));
+                    m.put("contactId", rs.getObject("contact_id", UUID.class));
+                    m.put("name", rs.getString("name"));
+                    m.put("phone", mask(rs.getString("phone")));
+                    m.put("status", rs.getString("status"));
+                    m.put("errorCode", rs.getObject("error_code"));
+                    m.put("errorTitle", rs.getString("error_title"));
+                    m.put("sentAt", instant(rs, "sent_at"));
+                    m.put("deliveredAt", instant(rs, "delivered_at"));
+                    m.put("readAt", instant(rs, "read_at"));
+                    m.put("repliedAt", instant(rs, "replied_at"));
+                    m.put("dealId", rs.getObject("deal_id", UUID.class));
+                    return m;
+                }, args.toArray());
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("total", total == null ? 0 : total);
+        out.put("page", Math.max(0, page));
+        out.put("size", pageSize);
+        out.put("items", rows);
+        return out;
+    }
+
+    /** The message as the customer reads it: the template body with the frozen values in variable order */
+    public static String shownText(Template template, List<String> params) {
+        String text = template.body();
+        List<TemplateService.Variable> vars = template.variables().stream()
+                .sorted(java.util.Comparator.comparingInt(TemplateService.Variable::index)).toList();
+        for (int i = 0; i < vars.size() && i < params.size(); i++) {
+            text = text.replace("{{" + vars.get(i).index() + "}}", params.get(i));
+        }
+        return text;
+    }
+
+    private State lock(UUID id) {
+        List<State> rows = jdbc.query("SELECT id, status, created_by, template_id, phone_number_id, audience::text AS audience "
+                        + "FROM broadcast WHERE id = ? FOR UPDATE",
+                (rs, i) -> new State(rs.getObject("id", UUID.class), rs.getString("status"), rs.getObject("created_by", UUID.class),
+                        rs.getObject("template_id", UUID.class), rs.getString("phone_number_id"), rs.getString("audience")), id);
+        if (rows.isEmpty()) {
+            throw ApiException.notFound();
+        }
+        return rows.get(0);
+    }
+
+    /** The broadcast's creator, whose branches and first name the audience and the values use */
+    private UserRef creator(UUID userId) {
+        List<String> roles = jdbc.queryForList("SELECT role FROM common.users WHERE id = ? AND tenant_id = ?", String.class, userId, tenant());
+        if (roles.isEmpty()) {
+            throw ApiException.conflict("creator_missing", "The person who made this broadcast no longer has an account");
+        }
+        return new UserRef(userId, roles.get(0));
+    }
+
+    private String writeJson(Object value) {
+        try {
+            return json.writeValueAsString(value);
+        } catch (Exception e) {
+            throw new IllegalStateException("Could not store the values");
+        }
+    }
+
+    private static String intArray(java.util.Collection<Integer> values) {
+        return values.stream().map(String::valueOf).collect(java.util.stream.Collectors.joining(",", "{", "}"));
+    }
+
     // ---- Helpers ----
 
     private void validate(UserRef caller, BroadcastRequest r) {
@@ -173,7 +496,11 @@ public class BroadcastService {
     }
 
     private void requireOwner(UserRef caller, Map<String, Object> broadcast) {
-        if (!caller.isAdmin() && !caller.id().equals(broadcast.get("createdBy"))) {
+        requireOwner(caller, (UUID) broadcast.get("createdBy"));
+    }
+
+    private void requireOwner(UserRef caller, UUID createdBy) {
+        if (!caller.isAdmin() && !caller.id().equals(createdBy)) {
             throw ApiException.forbidden("not_your_broadcast", "Only the person who made this broadcast, or an admin, can change it");
         }
     }
