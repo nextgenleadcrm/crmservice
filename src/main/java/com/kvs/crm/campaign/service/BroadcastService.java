@@ -116,6 +116,68 @@ public class BroadcastService {
         return out;
     }
 
+    // ---- Wizard options ----
+
+    /**
+     * What the wizard offers: the numbers, the approved and enabled templates of each number's WhatsApp account, and the
+     * audience filters (the caller's branches, products, lead stages, languages), plus the size limit. Managers and admins.
+     */
+    public Map<String, Object> options(UserRef caller) {
+        access.requireManager(caller);
+        Map<String, Object> out = new LinkedHashMap<>();
+        List<Map<String, Object>> numbers = jdbc.query("SELECT phone_number_id, label, display_phone, waba_id, is_default "
+                + "FROM whatsapp_config ORDER BY is_default DESC, label NULLS LAST, phone_number_id", (rs, i) -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("phoneNumberId", rs.getString("phone_number_id"));
+            m.put("label", rs.getString("label"));
+            m.put("displayPhone", rs.getString("display_phone"));
+            m.put("wabaId", rs.getString("waba_id"));
+            m.put("isDefault", rs.getBoolean("is_default"));
+            return m;
+        });
+        out.put("numbers", numbers);
+        Map<String, List<Map<String, Object>>> byWaba = new LinkedHashMap<>();
+        for (Map<String, Object> n : numbers) {
+            byWaba.computeIfAbsent((String) n.get("wabaId"), waba -> templates.approvedFor(waba).stream().map(t -> {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("id", t.id());
+                m.put("name", t.name());
+                m.put("language", t.language());
+                m.put("category", t.category());
+                m.put("headerText", t.headerText());
+                m.put("body", t.body());
+                m.put("footerText", t.footerText());
+                m.put("buttons", t.buttons());
+                m.put("sources", t.variables().stream().map(TemplateService.Variable::source).toList());
+                return m;
+            }).toList());
+        }
+        out.put("templatesByWaba", byWaba);
+        List<UUID> mine = audiences.branchesOf(caller);
+        out.put("branches", jdbc.query("SELECT id, name FROM branch WHERE id = ANY(CAST(? AS uuid[])) ORDER BY name", (rs, i) -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", rs.getObject("id", UUID.class));
+            m.put("name", rs.getString("name"));
+            return m;
+        }, AudienceQuery.uuidArray(mine)));
+        out.put("products", jdbc.query("SELECT code, label FROM skill WHERE type = 'PRODUCT' ORDER BY label", (rs, i) -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("code", rs.getString("code"));
+            m.put("label", rs.getString("label"));
+            return m;
+        }));
+        out.put("stages", jdbc.query("SELECT s.code, s.name FROM pipeline_stages s JOIN pipelines p ON p.id = s.pipeline_id "
+                + "WHERE p.code = 'LEADS' AND s.code IN ('NEW', 'CONTACTED', 'QUALIFIED', 'FOLLOW_UP') ORDER BY s.position", (rs, i) -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("code", rs.getString("code"));
+            m.put("name", rs.getString("name"));
+            return m;
+        }));
+        out.put("languages", List.of("en", "hi"));
+        out.put("maxRecipients", maxRecipients);
+        return out;
+    }
+
     // ---- Drafts ----
 
     public List<Map<String, Object>> list(UserRef caller) {
@@ -524,7 +586,7 @@ public class BroadcastService {
     private static final String SELECT = "SELECT b.id, b.name, b.template_id, t.name AS template_name, t.language AS template_language, "
             + "t.category, b.phone_number_id, wc.label AS number_label, b.audience::text AS audience, b.status, b.scheduled_at, "
             + "b.started_at, b.finished_at, b.paused_reason, b.total_recipients, b.created_by, u.name AS created_by_name, b.created_at, "
-            + "b.updated_at, r.sent, r.delivered, r.read, r.replied, r.failed, r.pending "
+            + "b.updated_at, r.sent, r.delivered, r.read, r.replied, r.failed, r.pending, r.leads, r.won "
             + "FROM broadcast b LEFT JOIN whatsapp_template t ON t.id = b.template_id "
             + "LEFT JOIN whatsapp_config wc ON wc.phone_number_id = b.phone_number_id "
             + "LEFT JOIN common.users u ON u.id = b.created_by "
@@ -535,7 +597,10 @@ public class BroadcastService {
             + "count(*) FILTER (WHERE status IN ('read','replied')) AS read, "
             + "count(*) FILTER (WHERE status = 'replied') AS replied, "
             + "count(*) FILTER (WHERE status = 'failed') AS failed, "
-            + "count(*) FILTER (WHERE status = 'pending') AS pending "
+            + "count(*) FILTER (WHERE status = 'pending') AS pending, "
+            // Leads its replies opened or reused, and how many of those are won (the last step of the funnel)
+            + "count(*) FILTER (WHERE deal_id IS NOT NULL) AS leads, "
+            + "count(*) FILTER (WHERE deal_id IN (SELECT d.id FROM deals d WHERE d.status = 'won')) AS won "
             + "FROM broadcast_recipient br WHERE br.broadcast_id = b.id) r ON true";
 
     private Map<String, Object> find(UUID id) {
@@ -568,7 +633,7 @@ public class BroadcastService {
         m.put("createdAt", instant(rs, "created_at"));
         m.put("updatedAt", instant(rs, "updated_at"));
         Map<String, Object> counts = new LinkedHashMap<>();
-        for (String k : List.of("sent", "delivered", "read", "replied", "failed", "pending")) {
+        for (String k : List.of("sent", "delivered", "read", "replied", "failed", "pending", "leads", "won")) {
             counts.put(k, rs.getInt(k));
         }
         m.put("counts", counts);

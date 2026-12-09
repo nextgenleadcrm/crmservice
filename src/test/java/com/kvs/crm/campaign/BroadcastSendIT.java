@@ -72,6 +72,8 @@ class BroadcastSendIT {
     @Autowired BroadcastTick tick;
     @Autowired JdbcTemplate jdbc;
     @Autowired WhatsAppInboundProcessor processor;
+    @Autowired com.kvs.crm.sales.service.LeadQueryService leadQueries;
+    @Autowired com.kvs.crm.contact.service.ContactQueryService contactQueries;
     @Autowired ApplicationEvents liveEvents;
     @MockBean WhatsAppClient whatsapp;
 
@@ -401,6 +403,49 @@ class BroadcastSendIT {
         // A second message is not a second reply
         reply(customer, "wamid.reply2", "What time?");
         assertThat(rows(id, "replied")).isEqualTo(1);
+    }
+
+    @Test
+    void theLeadTheContactAndTheCountsShowTheBroadcast() {
+        UUID customer = contactAt("Ravi Kumar");
+        UUID id = draft();
+        as(() -> broadcasts.send(admin, id));
+        runJob(id);
+        reply(customer, "wamid.reply-links", "Yes");
+        UUID deal = jdbc.queryForObject("SELECT deal_id FROM " + SCHEMA + ".broadcast_recipient WHERE broadcast_id = ?", UUID.class, id);
+
+        Map<String, Object> lead = as(() -> leadQueries.detail(admin, deal, now));
+        assertThat(lead.get("broadcast")).isEqualTo(Map.of("id", id, "name", "Health camp"));
+
+        Map<String, Object> contact = as(() -> contactQueries.detail(admin, customer));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> recent = (List<Map<String, Object>>) contact.get("broadcasts");
+        assertThat(recent).extracting(b -> b.get("broadcastId")).containsExactly(id);
+        assertThat(recent.get(0).get("status")).isEqualTo("replied");
+        assertThat(contact).containsKey("optedOutAt");
+        // The send is in the contact's template activity under the template's name
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> sends = (List<Map<String, Object>>) contact.get("templateSends");
+        assertThat(sends).extracting(s -> s.get("templateName")).contains(TEMPLATE_NAME);
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> counts = (Map<String, Object>) as(() -> broadcasts.get(admin, id)).get("counts");
+        assertThat(counts).containsEntry("replied", 1).containsEntry("leads", 1).containsEntry("won", 0);
+    }
+
+    @Test
+    void theWizardOptionsListTheNumberAndItsApprovedTemplates() {
+        Map<String, Object> options = as(() -> broadcasts.options(admin));
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> numbers = (List<Map<String, Object>>) options.get("numbers");
+        assertThat(numbers).extracting(n -> n.get("phoneNumberId")).contains(NUMBER);
+        @SuppressWarnings("unchecked")
+        Map<String, List<Map<String, Object>>> byWaba = (Map<String, List<Map<String, Object>>>) options.get("templatesByWaba");
+        assertThat(byWaba.get(WABA)).extracting(t -> t.get("name")).contains(TEMPLATE_NAME);
+        assertThat(options.get("maxRecipients")).isEqualTo(3);
+        assertThat((List<?>) options.get("branches")).isNotEmpty();
+        assertThatThrownBy(() -> as(() -> broadcasts.options(rep))).isInstanceOf(ApiException.class);
     }
 
     @Test

@@ -38,6 +38,12 @@ public class BroadcastController {
         return broadcasts.list(currentUser.require(principal));
     }
 
+    /** Numbers, templates by WhatsApp account, and the audience filters, for the New broadcast wizard */
+    @GetMapping("/options")
+    public Map<String, Object> options(Principal principal) {
+        return broadcasts.options(currentUser.require(principal));
+    }
+
     @GetMapping("/{id}")
     public Map<String, Object> get(@PathVariable UUID id, Principal principal) {
         return broadcasts.get(currentUser.require(principal), id);
