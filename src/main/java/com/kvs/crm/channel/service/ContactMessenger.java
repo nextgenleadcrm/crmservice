@@ -139,8 +139,9 @@ public class ContactMessenger {
                 UUID.class, contactId);
         if (!conversations.isEmpty()) {
             String tenant = TenantContext.current().orElseThrow(() -> new IllegalStateException("No tenant in context"));
-            jdbc.update("INSERT INTO messages (tenant_id, conversation_id, sender_type, content_type, content_text, message_id, status, created_at) "
-                    + "VALUES (?, ?, 'bot', 'template', ?, ?, 'sent', ?)", tenant, conversations.get(0), shownText, metaId, Timestamp.from(now));
+            jdbc.update("INSERT INTO messages (tenant_id, conversation_id, sender_type, content_type, content_text, template_name, "
+                    + "message_id, status, created_at) VALUES (?, ?, 'bot', 'template', ?, ?, ?, 'sent', ?)",
+                    tenant, conversations.get(0), shownText, name, metaId, Timestamp.from(now));
         }
         return metaId;
     }
