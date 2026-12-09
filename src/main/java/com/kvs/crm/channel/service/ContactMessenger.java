@@ -121,6 +121,30 @@ public class ContactMessenger {
         return metaId;
     }
 
+    /**
+     * Sends a broadcast template from the chosen number (plan 17) to the phone frozen on the recipient row, and stores
+     * what the customer reads in their most recent conversation, so a rep sees it in the thread. The conversation's last
+     * message and its place in the Inbox are left as they are: a broadcast is not a conversation turn, and hundreds of
+     * them must not jump to the top of the Inbox. Throws what WhatsAppClient throws; the caller sorts Meta's errors.
+     */
+    public String sendBroadcastTemplate(String phoneNumberId, String phoneE164, UUID contactId, String name, String language,
+                                        List<String> params, String shownText, Instant now) {
+        String to = phoneE164 == null ? "" : phoneE164.replaceAll("[^0-9]", "");
+        if (to.isEmpty()) {
+            throw new IllegalArgumentException("The recipient has no phone number");
+        }
+        String metaId = whatsapp.sendTemplate(phoneNumberId, to, name, language, params);
+        List<UUID> conversations = jdbc.queryForList(
+                "SELECT id FROM conversations WHERE contact_id = ? ORDER BY last_inbound_at DESC NULLS LAST, created_at DESC LIMIT 1",
+                UUID.class, contactId);
+        if (!conversations.isEmpty()) {
+            String tenant = TenantContext.current().orElseThrow(() -> new IllegalStateException("No tenant in context"));
+            jdbc.update("INSERT INTO messages (tenant_id, conversation_id, sender_type, content_type, content_text, message_id, status, created_at) "
+                    + "VALUES (?, ?, 'bot', 'template', ?, ?, 'sent', ?)", tenant, conversations.get(0), shownText, metaId, Timestamp.from(now));
+        }
+        return metaId;
+    }
+
     private void recordIfConversation(Target target, String contentType, String body, String metaId, String templateName, Instant now) {
         if (target.conversationId() != null) {
             recordBotMessage(target.conversationId(), contentType, body, metaId, templateName, now);
