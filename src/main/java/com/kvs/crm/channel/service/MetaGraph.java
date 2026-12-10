@@ -46,6 +46,24 @@ public class MetaGraph {
         return new NumberInfo(body.path("display_phone_number").asText(""), body.path("verified_name").asText(""));
     }
 
+    /**
+     * The messaging limit of the number's business portfolio, as Meta names it (for example TIER_250): how many different
+     * people may be messaged outside a customer-service window in 24 hours (plan 17, messaging tier). Meta's field is
+     * {@code whatsapp_business_manager_messaging_limit}; the older {@code messaging_limit_tier} is deprecated and is only
+     * asked when the new one is refused (an older Graph version). Null when Meta gives none. Read only.
+     */
+    public String messagingLimitTier(String step, String token, String phoneNumberId) {
+        String tier;
+        try {
+            tier = get(step, token, "/{v}/{id}?fields=whatsapp_business_manager_messaging_limit", version, phoneNumberId)
+                    .path("whatsapp_business_manager_messaging_limit").asText("");
+        } catch (MetaCallException e) {
+            tier = get(step, token, "/{v}/{id}?fields=messaging_limit_tier", version, phoneNumberId)
+                    .path("messaging_limit_tier").asText("");
+        }
+        return tier.isBlank() ? null : tier;
+    }
+
     public Set<String> wabaNumberIds(String step, String token, String wabaId) {
         JsonNode body = get(step, token, "/{v}/{waba}/phone_numbers?fields=id&limit=100", version, wabaId);
         Set<String> ids = new HashSet<>();

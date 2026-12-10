@@ -4,6 +4,11 @@ spring:
     url: ${TEST_DB_URL:jdbc:postgresql://localhost:5432/wacrm_test}
     username: ${DB_USERNAME:postgres}
     password: ${DB_PASSWORD}
+    # Every distinct mock set of an integration test keeps its own cached context and pool. With the default of 10 held
+    # open each, a full run passed Postgres's 100 connections ("too many clients already"). A test uses one at a time.
+    hikari:
+      maximum-pool-size: 5
+      minimum-idle: 1
 kvs:
   # Photos uploaded by UserPhotoIT go under build/, not the dev vault
   storage:

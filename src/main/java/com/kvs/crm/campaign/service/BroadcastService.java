@@ -30,6 +30,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -58,12 +59,14 @@ public class BroadcastService {
     private final Clock clock;
     private final JobQueue jobs;
     private final BusinessHours hours;
+    private final MessagingTier tiers;
     private final int maxRecipients;
     private final ApplicationEventPublisher events;
 
     public BroadcastService(JdbcTemplate jdbc, LeadAccess access, AudienceQuery audiences, TemplateService templates,
-                            ObjectMapper json, Clock clock, JobQueue jobs, BusinessHours hours, ApplicationEventPublisher events,
-                            @Value("${crm.broadcast.max-recipients:250}") int maxRecipients) {
+                            ObjectMapper json, Clock clock, JobQueue jobs, BusinessHours hours, MessagingTier tiers,
+                            ApplicationEventPublisher events, @Value("${crm.broadcast.max-recipients:250}") int maxRecipients) {
+        this.tiers = tiers;
         this.events = events;
         this.jdbc = jdbc;
         this.access = access;
@@ -98,6 +101,8 @@ public class BroadcastService {
         left.put("recentlySent", count.recentlySent());
         out.put("leftOut", left);
         out.put("marketing", marketing);
+        // Meta's limit of the number and what is left of it, or null when Meta can't say (the size limit still applies)
+        out.put("tier", tierRoom(request.phoneNumberId(), clock.instant()).map(BroadcastService::tierView).orElse(null));
         // A name fallback ("there") for a quarter or more of the audience is worth a warning in step 3
         boolean usesName = template != null && template.variables().stream().anyMatch(v -> "CUSTOMER_FIRST_NAME".equals(v.source()));
         out.put("withoutName", usesName ? count.eligibleWithoutName() : 0);
@@ -211,6 +216,10 @@ public class BroadcastService {
         if (!"draft".equals(status) && !"scheduled".equals(status)) {
             throw ApiException.conflict("not_editable", "Only a draft or a scheduled broadcast can be changed");
         }
+        if (recipientCount(id) > 0) {
+            // It started sending and is waiting for the next business hours: its recipients and values are fixed
+            throw ApiException.conflict("not_editable", "This broadcast has started sending and continues at the next opening. Cancel it to stop it.");
+        }
         validate(caller, request);
         jdbc.update("UPDATE broadcast SET name = ?, template_id = ?, phone_number_id = ?, audience = CAST(? AS jsonb), updated_at = ? "
                         + "WHERE id = ?", request.name().trim(), request.templateId(), request.phoneNumberId(),
@@ -295,11 +304,28 @@ public class BroadcastService {
         start(state, creator(state.createdBy()), now);
     }
 
-    /** A scheduled broadcast that can never start (no template, nobody left in the audience) fails with the reason */
+    /**
+     * A scheduled broadcast that can't start (no template, nobody left in the audience, no room in the number's limit)
+     * fails with the reason. One that had started sending is paused instead: its sent messages stay, and the sender can
+     * retry or cancel it.
+     */
     @Transactional
     public void failScheduled(UUID id, String reason, Instant now) {
-        jdbc.update("UPDATE broadcast SET status = 'failed', paused_reason = ?, finished_at = ?, updated_at = ? "
-                + "WHERE id = ? AND status = 'scheduled'", reason, Timestamp.from(now), Timestamp.from(now), id);
+        int paused = jdbc.update("UPDATE broadcast SET status = 'paused', paused_reason = ?, updated_at = ? "
+                + "WHERE id = ? AND status = 'scheduled' AND total_recipients > 0", reason, Timestamp.from(now), id);
+        if (paused == 0) {
+            jdbc.update("UPDATE broadcast SET status = 'failed', paused_reason = ?, finished_at = ?, updated_at = ? "
+                    + "WHERE id = ? AND status = 'scheduled'", reason, Timestamp.from(now), Timestamp.from(now), id);
+        }
+    }
+
+    /**
+     * Business hours ended while the broadcast was sending: it waits as scheduled for the next opening, with the rows it
+     * has not reached still pending. The tick starts it again ({@link #startScheduled}) and the send job carries on.
+     */
+    public void waitForOpening(UUID id, Instant now) {
+        jdbc.update("UPDATE broadcast SET status = 'scheduled', scheduled_at = ?, updated_at = ? WHERE id = ? AND status = 'sending'",
+                Timestamp.from(hours.nextOpening(now)), Timestamp.from(now), id);
     }
 
     /**
@@ -312,6 +338,8 @@ public class BroadcastService {
         int total = existing == null ? 0 : existing;
         if (total == 0) {
             total = createRecipients(state, template, creator, now);
+        } else {
+            requireRoomForPending(state, now); // a resume or a retry: the rows still to send must fit what is left of the limit
         }
         try {
             jdbc.update("UPDATE broadcast SET status = 'sending', started_at = COALESCE(started_at, ?), finished_at = NULL, "
@@ -328,11 +356,22 @@ public class BroadcastService {
     /** One row per contact who receives it, with the values frozen now, so a retry sends what the first pass would have */
     private int createRecipients(State state, Template template, UserRef creator, Instant now) {
         boolean marketing = "MARKETING".equals(template.category());
-        List<Member> members = audiences.members(creator, readAudience(state.audience()), marketing, maxRecipients + 1);
+        // The size limit, and Meta's limit of the number when that is lower: the number may message only so many different
+        // people in 24 hours, and a send past it fails row by row, after some people have been messaged and others not
+        Optional<TierRoom> room = tierRoom(state.phoneNumberId(), now);
+        boolean tierBinds = room.isPresent() && room.get().left() != null && room.get().left() < maxRecipients;
+        int allowed = tierBinds ? room.get().left() : maxRecipients;
+        if (tierBinds && allowed == 0) {
+            throw tierLimit(room.get());
+        }
+        List<Member> members = audiences.members(creator, readAudience(state.audience()), marketing, allowed + 1);
         if (members.isEmpty()) {
             throw ApiException.conflict("empty_audience", "Nobody in this audience can receive it now");
         }
-        if (members.size() > maxRecipients) {
+        if (members.size() > allowed) {
+            if (tierBinds) {
+                throw tierLimit(room.get());
+            }
             throw ApiException.conflict("too_many_recipients",
                     "A broadcast can go to at most " + maxRecipients + " people for now. Narrow the audience.");
         }
@@ -528,6 +567,67 @@ public class BroadcastService {
 
     private static String intArray(java.util.Collection<Integer> values) {
         return values.stream().map(String::valueOf).collect(java.util.stream.Collectors.joining(",", "{", "}"));
+    }
+
+    // ---- Meta's messaging limit of the number (plan 17, Risks) ----
+
+    /** Meta's tier of a number and how many different people it may still message in the next 24 hours; left is null for no limit */
+    record TierRoom(String tier, int perDay, Integer left) {
+    }
+
+    /**
+     * What is left of the limit now, or empty when Meta can't say (the size limit then stands alone). Meta's limit is the
+     * business portfolio's, shared by its numbers, so people already messaged in the last 24 hours count from every number
+     * of the tenant: the contacts of broadcast rows that went out, and of any bot template (a booking reminder, a
+     * missed-call message). A person counts once however many messages they got. This over-counts a template sent inside
+     * a customer-service window (Meta doesn't count it) and misses what another tool sends from the portfolio.
+     */
+    Optional<TierRoom> tierRoom(String phoneNumberId, Instant now) {
+        return tiers.of(phoneNumberId).map(limit -> {
+            if (limit.perDay() == Integer.MAX_VALUE) {
+                return new TierRoom(limit.tier(), limit.perDay(), null);
+            }
+            Timestamp since = Timestamp.from(now.minus(java.time.Duration.ofHours(24)));
+            Integer messaged = jdbc.queryForObject("SELECT count(*) FROM ("
+                    + "SELECT r.contact_id FROM broadcast_recipient r "
+                    + "WHERE r.sent_at > ? AND r.status IN ('sent', 'delivered', 'read', 'replied') "
+                    + "UNION SELECT c.contact_id FROM messages m JOIN conversations c ON c.id = m.conversation_id "
+                    + "WHERE m.sender_type = 'bot' AND m.content_type = 'template' AND m.created_at > ?) x",
+                    Integer.class, since, since);
+            return new TierRoom(limit.tier(), limit.perDay(), Math.max(0, limit.perDay() - (messaged == null ? 0 : messaged)));
+        });
+    }
+
+    private static Map<String, Object> tierView(TierRoom room) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("tier", room.tier());
+        m.put("perDay", room.left() == null ? null : room.perDay());
+        m.put("left", room.left());
+        return m;
+    }
+
+    private static ApiException tierLimit(TierRoom room) {
+        return ApiException.conflict("tier_limit", "WhatsApp lets this number message " + room.left() + " more "
+                + (room.left() == 1 ? "person" : "people") + " in the next 24 hours (its limit is " + room.perDay()
+                + " a day). Narrow the audience, or send later.");
+    }
+
+    /** A resume or a retry sends the rows still pending, so they must fit what is left of the number's limit */
+    private void requireRoomForPending(State state, Instant now) {
+        Optional<TierRoom> room = tierRoom(state.phoneNumberId(), now);
+        if (room.isEmpty() || room.get().left() == null) {
+            return;
+        }
+        Integer pending = jdbc.queryForObject("SELECT count(*) FROM broadcast_recipient WHERE broadcast_id = ? AND status = 'pending' "
+                + "AND sent_at IS NULL", Integer.class, state.id());
+        if (pending != null && pending > room.get().left()) {
+            throw tierLimit(room.get());
+        }
+    }
+
+    private int recipientCount(UUID id) {
+        Integer n = jdbc.queryForObject("SELECT count(*) FROM broadcast_recipient WHERE broadcast_id = ?", Integer.class, id);
+        return n == null ? 0 : n;
     }
 
     // ---- Helpers ----
