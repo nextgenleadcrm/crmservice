@@ -1,0 +1,159 @@
+{
+  "info": {
+    "_postman_id": "7c1f0c9e-17a0-4d3b-9a51-b20adcb0b001",
+    "name": "CRM service: broadcasts (plan 17)",
+    "description": "Broadcasts for managers and admins, and the manager opt-out. Reps get 403. Set baseUrl and token in the environment; no credentials are stored in this file. Do not run POST {{baseUrl}}/api/v1/broadcasts/{{broadcastId}}/send against real numbers: it sends WhatsApp messages.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "", "type": "string", "description": "e.g. http://localhost:8100/crmservice" },
+    { "key": "token", "value": "", "type": "string", "description": "Bearer token from POST /api/v1/auth/login" },
+    { "key": "broadcastId", "value": "", "type": "string" },
+    { "key": "templateId", "value": "", "type": "string", "description": "An APPROVED template from GET /api/v1/broadcasts/options" },
+    { "key": "phoneNumberId", "value": "", "type": "string", "description": "A number from GET /api/v1/broadcasts/options" },
+    { "key": "branchId", "value": "", "type": "string" },
+    { "key": "contactId", "value": "", "type": "string" }
+  ],
+  "auth": {
+    "type": "bearer",
+    "bearer": [{ "key": "token", "value": "{{token}}", "type": "string" }]
+  },
+  "item": [
+    {
+      "name": "Options (wizard)",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/v1/broadcasts/options",
+        "description": "Numbers, approved templates per WhatsApp account, the caller's branches, products, stages, languages and maxRecipients."
+      }
+    },
+    {
+      "name": "List broadcasts",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/v1/broadcasts",
+        "description": "A plain array, newest first, at most 500 rows."
+      }
+    },
+    {
+      "name": "Get broadcast",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/v1/broadcasts/{{broadcastId}}",
+        "description": "Detail with counts: sent, delivered, read, replied, failed, pending, leads, won."
+      }
+    },
+    {
+      "name": "Preview audience",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/api/v1/broadcasts/preview",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"Spring check-in\",\n  \"templateId\": \"{{templateId}}\",\n  \"phoneNumberId\": \"{{phoneNumberId}}\",\n  \"audience\": {\n    \"branchIds\": [\"{{branchId}}\"],\n    \"products\": [],\n    \"leadStatus\": [],\n    \"stages\": [],\n    \"languages\": [],\n    \"lastMessageWithinDays\": null,\n    \"lastMessageOlderThanDays\": null\n  }\n}"
+        },
+        "description": "Returns count, matched, leftOut {noPhone, noConsent, optedOut, recentlySent}, marketing, withoutName and up to 3 samples {contactId, name, phone (masked), text}. Nothing is saved."
+      }
+    },
+    {
+      "name": "Create draft",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/api/v1/broadcasts",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"Spring check-in\",\n  \"templateId\": \"{{templateId}}\",\n  \"phoneNumberId\": \"{{phoneNumberId}}\",\n  \"audience\": {\n    \"branchIds\": [\"{{branchId}}\"],\n    \"products\": [],\n    \"leadStatus\": [],\n    \"stages\": [],\n    \"languages\": [],\n    \"lastMessageWithinDays\": null,\n    \"lastMessageOlderThanDays\": null\n  }\n}"
+        },
+        "description": "Saves a draft and returns 201 with the broadcast. Name 1–120 characters (bad_name); templateId required (template_required); phoneNumberId required (number_required); bad_number and template_not_sendable are also returned."
+      }
+    },
+    {
+      "name": "Update draft or scheduled",
+      "request": {
+        "method": "PUT",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/api/v1/broadcasts/{{broadcastId}}",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"Spring check-in (edited)\",\n  \"templateId\": \"{{templateId}}\",\n  \"phoneNumberId\": \"{{phoneNumberId}}\",\n  \"audience\": {\n    \"branchIds\": [\"{{branchId}}\"],\n    \"products\": [],\n    \"leadStatus\": [],\n    \"stages\": [],\n    \"languages\": [],\n    \"lastMessageWithinDays\": null,\n    \"lastMessageOlderThanDays\": null\n  }\n}"
+        },
+        "description": "Edits a draft or scheduled broadcast. Otherwise 409 not_editable."
+      }
+    },
+    {
+      "name": "Delete draft",
+      "request": {
+        "method": "DELETE",
+        "url": "{{baseUrl}}/api/v1/broadcasts/{{broadcastId}}",
+        "description": "Deletes a draft only (409 not_deletable otherwise). Returns 204."
+      }
+    },
+    {
+      "name": "Send now (DO NOT RUN against real numbers)",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/v1/broadcasts/{{broadcastId}}/send",
+        "description": "Sends now, or at the next business-hours opening (status scheduled). Real WhatsApp messages. Run only against test numbers, with the user's confirmation. Errors: not_sendable, another_sending, empty_audience, too_many_recipients, tier_limit (more people than the number's Meta limit has left)."
+      }
+    },
+    {
+      "name": "Schedule",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/api/v1/broadcasts/{{broadcastId}}/schedule",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"at\": \"2026-12-20T04:30:00Z\"\n}"
+        },
+        "description": "Sends at the given instant, or at the next business-hours opening after it. The instant must be in the future (400 bad_time). Also schedules for real sending: do not run against real numbers without confirmation."
+      }
+    },
+    {
+      "name": "Cancel",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/v1/broadcasts/{{broadcastId}}/cancel",
+        "description": "Scheduled, sending or paused → cancelled. Rows not yet sent are never sent. 409 not_cancellable otherwise."
+      }
+    },
+    {
+      "name": "Retry failed",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/v1/broadcasts/{{broadcastId}}/retry-failed",
+        "description": "Sends again the failed rows whose error can succeed later, and the rows a paused broadcast had not reached. 409 not_retryable or nothing_to_retry otherwise. Sends real messages."
+      }
+    },
+    {
+      "name": "Recipients",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/broadcasts/{{broadcastId}}/recipients?status=failed&page=0&size=50",
+          "query": [
+            { "key": "status", "value": "failed", "description": "Optional: pending, sent, delivered, read, replied, failed" },
+            { "key": "page", "value": "0" },
+            { "key": "size", "value": "50" }
+          ]
+        },
+        "description": "Paged recipients with masked phones, the times, the error and the lead link."
+      }
+    },
+    {
+      "name": "Set contact opt-out",
+      "request": {
+        "method": "PUT",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/api/v1/contacts/{{contactId}}/opt-out",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"optedOut\": true\n}"
+        },
+        "description": "Manager sets or clears a contact's broadcast opt-out by hand. Returns 204. A manager reaches only contacts with a conversation at their branches (404 otherwise)."
+      }
+    }
+  ]
+}

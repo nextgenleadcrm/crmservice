@@ -6,10 +6,12 @@ import com.kvs.core.messaging.JobContext;
 import com.kvs.core.messaging.JobFailedException;
 import com.kvs.core.messaging.JobHandler;
 import com.kvs.crm.campaign.service.BroadcastService;
+import com.kvs.crm.campaign.service.BroadcastStatusListener;
 import com.kvs.crm.campaign.service.SendError;
 import com.kvs.crm.channel.service.ContactMessenger;
 import com.kvs.crm.channel.service.TemplateService;
 import com.kvs.crm.channel.service.TemplateService.Template;
+import com.kvs.crm.routing.service.BusinessHours;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -18,6 +20,7 @@ import org.springframework.web.client.RestClientResponseException;
 
 import java.sql.Timestamp;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -59,6 +62,8 @@ public class BroadcastSendJob implements JobHandler {
 
     private final JdbcTemplate jdbc;
     private final BroadcastService broadcasts;
+    private final BroadcastStatusListener statuses;
+    private final BusinessHours hours;
     private final TemplateService templates;
     private final ContactMessenger messenger;
     private final ObjectMapper json;
@@ -66,12 +71,14 @@ public class BroadcastSendJob implements JobHandler {
     private final int perSecond;
     private final long throttleWaitMs;
 
-    public BroadcastSendJob(JdbcTemplate jdbc, BroadcastService broadcasts, TemplateService templates, ContactMessenger messenger,
-                            ObjectMapper json, Clock clock,
+    public BroadcastSendJob(JdbcTemplate jdbc, BroadcastService broadcasts, BroadcastStatusListener statuses, BusinessHours hours,
+                            TemplateService templates, ContactMessenger messenger, ObjectMapper json, Clock clock,
                             @Value("${crm.broadcast.per-second:20}") int perSecond,
                             @Value("${crm.broadcast.throttle-wait-ms:2000}") long throttleWaitMs) {
         this.jdbc = jdbc;
         this.broadcasts = broadcasts;
+        this.statuses = statuses;
+        this.hours = hours;
         this.templates = templates;
         this.messenger = messenger;
         this.json = json;
@@ -118,6 +125,14 @@ public class BroadcastSendJob implements JobHandler {
                 broadcasts.publishProgress(id);
                 return; // cancelled mid-batch: the rest stay pending and are never sent
             }
+            Instant at = clock.instant();
+            if (!hours.isOpen(at)) {
+                // Business hours ended while it was sending (plan 17: replies must arrive while reps are in). The rest stay
+                // pending, the broadcast waits as scheduled, and the tick starts it again at the next opening.
+                broadcasts.waitForOpening(id, at);
+                broadcasts.publishProgress(id);
+                return;
+            }
             long started = System.nanoTime();
             if (claim(row.id()) && send(id, phoneNumberId, template.get(), row) == Outcome.STOPPED) {
                 broadcasts.publishProgress(id);
@@ -152,8 +167,8 @@ public class BroadcastSendJob implements JobHandler {
             try {
                 String metaId = messenger.sendBroadcastTemplate(phoneNumberId, row.phone(), row.contactId(), template.name(),
                         template.language(), params, shown, clock.instant());
-                jdbc.update("UPDATE broadcast_recipient SET status = 'sent', message_id = ?, sent_at = ? WHERE id = ?",
-                        metaId, Timestamp.from(clock.instant()), row.id());
+                // Writes Meta's id and applies any status that arrived before it (a delivered or failed can beat this write)
+                statuses.recordSent(row.id(), metaId, clock.instant());
                 return Outcome.SENT;
             } catch (RestClientResponseException e) {
                 SendError error = SendError.from(e.getStatusCode().value(), e.getResponseBodyAsString());
