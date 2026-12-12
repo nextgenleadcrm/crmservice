@@ -9,14 +9,15 @@ spring:
     username: ${DB_USERNAME:postgres}
     password: ${DB_PASSWORD}
     driver-class-name: org.postgresql.Driver
+    # Must be larger than kvs.jobs.worker.threads: a job holds a connection while it calls Meta (load test 12 Dec 2026)
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:12}
+      minimum-idle: 2
   # Profile photos (UserPhotoController): the browser sends a cropped JPEG of about 100 KB; ms-core allows 5 MB
   servlet:
     multipart:
       max-file-size: 6MB
       max-request-size: 7MB
-    hikari:
-      maximum-pool-size: 5
-      minimum-idle: 1
   flyway:
     enabled: false
   jpa:
@@ -51,6 +52,11 @@ management:
       produce: [w3c, b3]
 
 kvs:
+  # Background jobs (WhatsApp inbound replies share these threads). ms-core defaults are 2 threads and 2000 ms, about 1 reply a second.
+  jobs:
+    worker:
+      threads: ${KVS_JOBS_WORKER_THREADS:8}
+      poll-ms: ${KVS_JOBS_WORKER_POLL_MS:250}
   # Uploaded files (profile photos). Local folder by default; in Docker it is the file_vault volume.
   storage:
     type: local

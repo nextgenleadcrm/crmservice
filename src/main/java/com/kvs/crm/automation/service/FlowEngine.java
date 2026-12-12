@@ -240,7 +240,6 @@ public class FlowEngine {
             // Another delivery started a run for this customer at the same moment: that one goes on
             return Outcome.WAITING;
         }
-        jdbc.update("UPDATE flow SET run_count = run_count + 1, last_run_at = ? WHERE id = ?", Timestamp.from(now), flow.id());
         Run run = new Run(runId, flow.id(), contactId, dealId, flow.entryKey(), 0);
         Map<String, Object> started = new HashMap<>(extra);
         started.put("flowVersion", flow.version());
@@ -248,7 +247,11 @@ public class FlowEngine {
             started.put("trigger", reason);
         }
         event(run, "STARTED", flow.entryKey(), started);
-        return advance(run, flow, nodes(flow.id()), flow.entryKey(), now, routeOnFailure);
+        Outcome outcome = advance(run, flow, nodes(flow.id()), flow.entryKey(), now, routeOnFailure);
+        // After the first step: the counter row stays locked until this transaction ends, and the step calls Meta, so
+        // bumping it first made every new lead in a burst wait for the one before it (load test 12 Dec 2026)
+        jdbc.update("UPDATE flow SET run_count = run_count + 1, last_run_at = ? WHERE id = ?", Timestamp.from(now), flow.id());
+        return outcome;
     }
 
     /**
