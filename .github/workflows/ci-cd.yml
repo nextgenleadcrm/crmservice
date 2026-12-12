@@ -88,10 +88,17 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y postgresql-client
           psql -h localhost -U postgres -d wacrm_test -v ON_ERROR_STOP=1 -f .github/ci-db/01_common_schema.sql
-          sed 's/__TENANT_ID__/b7e2c0a4-6f1d-4a3e-9c5b-0a0c0ac0ffee/g' .github/ci-db/02_common_data.sql | psql -h localhost -U postgres -d wacrm_test -v ON_ERROR_STOP=1
-          sed -e 's/__TENANT_SCHEMA__/acmedata/g' -e 's/__TENANT_ID__/b7e2c0a4-6f1d-4a3e-9c5b-0a0c0ac0ffee/g' .github/ci-db/03_tenant_schema.sql | psql -h localhost -U postgres -d wacrm_test -v ON_ERROR_STOP=1
-          sed -e 's/__TENANT_SCHEMA__/acmedata/g' -e 's/__TENANT_ID__/b7e2c0a4-6f1d-4a3e-9c5b-0a0c0ac0ffee/g' .github/ci-db/04_tenant_data_dev.sql | psql -h localhost -U postgres -d wacrm_test -v ON_ERROR_STOP=1
+          # .github/ci-db holds copies of database/master of the crm repo. Keep them in step (see .github/ci-db/README.md).
+          # The tenant is the dev tenant: acme, schema acmedata, display name as deploy-crm-db.ps1 gives it (AuthIT reads it)
+          TENANT_SED="-e s/__TENANT_SCHEMA__/acmedata/g -e s/__TENANT_ID__/b7e2c0a4-6f1d-4a3e-9c5b-0a0c0ac0ffee/g"
+          sed $TENANT_SED -e 's/__TENANT_NAME__/Raghavan Naturopathy/g' .github/ci-db/02_common_data.sql | psql -h localhost -U postgres -d wacrm_test -v ON_ERROR_STOP=1
+          sed $TENANT_SED -e 's/__TENANT_NAME__/Raghavan Naturopathy/g' .github/ci-db/03_tenant_schema.sql | psql -h localhost -U postgres -d wacrm_test -v ON_ERROR_STOP=1
+          sed $TENANT_SED -e 's/__TENANT_NAME__/Raghavan Naturopathy/g' .github/ci-db/04_tenant_data_dev.sql | psql -h localhost -U postgres -d wacrm_test -v ON_ERROR_STOP=1
           psql -h localhost -U postgres -d wacrm_test -v ON_ERROR_STOP=1 -c "ALTER DATABASE wacrm_test SET search_path TO common;"
+          # TenantRegistryIT and TwoTenantIsolationIT build a second tenant schema from ../database/master/03_tenant_schema.sql,
+          # a path that exists on a developer machine (the crm repo is the parent folder) but not in this checkout
+          mkdir -p ../database/master
+          cp .github/ci-db/*.sql ../database/master/
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
