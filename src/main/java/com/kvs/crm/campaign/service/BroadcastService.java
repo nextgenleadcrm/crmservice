@@ -86,7 +86,7 @@ public class BroadcastService {
      * number are optional here: without a template the count assumes Marketing (capped) and there are no message texts.
      */
     public Map<String, Object> preview(UserRef caller, BroadcastRequest request) {
-        access.requireManager(caller);
+        access.requireAdmin(caller);
         Template template = request.templateId() == null ? null : sendableTemplate(request.templateId(), request.phoneNumberId());
         boolean marketing = template == null || "MARKETING".equals(template.category());
         Count count = audiences.count(caller, request.audience(), marketing);
@@ -128,7 +128,7 @@ public class BroadcastService {
      * audience filters (the caller's branches, products, lead stages, languages), plus the size limit. Managers and admins.
      */
     public Map<String, Object> options(UserRef caller) {
-        access.requireManager(caller);
+        access.requireAdmin(caller);
         Map<String, Object> out = new LinkedHashMap<>();
         List<Map<String, Object>> numbers = jdbc.query("SELECT phone_number_id, label, display_phone, waba_id, is_default "
                 + "FROM whatsapp_config ORDER BY is_default DESC, label NULLS LAST, phone_number_id", (rs, i) -> {
@@ -185,18 +185,17 @@ public class BroadcastService {
 
     // ---- Drafts ----
 
+    // Reads are open to every signed-in role (reps read only); the writes below are admin only
     public List<Map<String, Object>> list(UserRef caller) {
-        access.requireManager(caller);
         return jdbc.query(SELECT + " ORDER BY b.created_at DESC LIMIT 500", (rs, i) -> row(rs));
     }
 
     public Map<String, Object> get(UserRef caller, UUID id) {
-        access.requireManager(caller);
         return find(id);
     }
 
     public Map<String, Object> create(UserRef caller, BroadcastRequest request) {
-        access.requireManager(caller);
+        access.requireAdmin(caller);
         validate(caller, request);
         Timestamp now = Timestamp.from(clock.instant());
         UUID id = jdbc.queryForObject(
@@ -209,7 +208,7 @@ public class BroadcastService {
 
     /** Changes a draft or a scheduled broadcast. Only its creator or an admin may. */
     public Map<String, Object> update(UserRef caller, UUID id, BroadcastRequest request) {
-        access.requireManager(caller);
+        access.requireAdmin(caller);
         Map<String, Object> current = find(id);
         requireOwner(caller, current);
         String status = (String) current.get("status");
@@ -229,7 +228,7 @@ public class BroadcastService {
 
     /** Deletes a draft. A broadcast that went out stays, as the record of what was sent. */
     public void delete(UserRef caller, UUID id) {
-        access.requireManager(caller);
+        access.requireAdmin(caller);
         Map<String, Object> current = find(id);
         requireOwner(caller, current);
         if (!"draft".equals(current.get("status"))) {
@@ -253,7 +252,7 @@ public class BroadcastService {
      */
     @Transactional
     public Map<String, Object> send(UserRef caller, UUID id) {
-        access.requireManager(caller);
+        access.requireAdmin(caller);
         State state = lock(id);
         requireOwner(caller, state.createdBy());
         if (!"draft".equals(state.status()) && !"scheduled".equals(state.status())) {
@@ -275,7 +274,7 @@ public class BroadcastService {
      */
     @Transactional
     public Map<String, Object> schedule(UserRef caller, UUID id, Instant at) {
-        access.requireManager(caller);
+        access.requireAdmin(caller);
         State state = lock(id);
         requireOwner(caller, state.createdBy());
         if (!"draft".equals(state.status()) && !"scheduled".equals(state.status())) {
@@ -394,7 +393,7 @@ public class BroadcastService {
     /** Scheduled, sending or paused → cancelled. Rows not yet sent stay pending and are never sent. */
     @Transactional
     public Map<String, Object> cancel(UserRef caller, UUID id) {
-        access.requireManager(caller);
+        access.requireAdmin(caller);
         State state = lock(id);
         requireOwner(caller, state.createdBy());
         if (!List.of("scheduled", "sending", "paused").contains(state.status())) {
@@ -411,7 +410,7 @@ public class BroadcastService {
      */
     @Transactional
     public Map<String, Object> retryFailed(UserRef caller, UUID id) {
-        access.requireManager(caller);
+        access.requireAdmin(caller);
         State state = lock(id);
         requireOwner(caller, state.createdBy());
         if (!"sent".equals(state.status()) && !"paused".equals(state.status())) {
@@ -486,7 +485,6 @@ public class BroadcastService {
 
     /** The recipients of one broadcast, newest status first, optionally of one status; phones masked */
     public Map<String, Object> recipients(UserRef caller, UUID id, String status, int page, int size) {
-        access.requireManager(caller);
         find(id);
         int pageSize = Math.max(1, Math.min(size, 100));
         int offset = Math.max(0, page) * pageSize;

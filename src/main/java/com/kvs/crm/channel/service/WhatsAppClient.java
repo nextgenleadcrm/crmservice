@@ -30,6 +30,11 @@ public class WhatsAppClient {
 
     /** Reply buttons (at most 3). Each button is {id, title}; the id comes back as the customer's reply. */
     public String sendButtons(String phoneNumberId, String to, String body, List<Map<String, String>> buttons) {
+        return sendButtons(phoneNumberId, to, body, buttons, null);
+    }
+
+    /** Reply buttons with a picture above the question (Meta's image header), when headerMediaId is set. Plan 24. */
+    public String sendButtons(String phoneNumberId, String to, String body, List<Map<String, String>> buttons, String headerMediaId) {
         List<Map<String, Object>> actions = buttons.stream().map(b -> Map.<String, Object>of(
                 "type", "reply",
                 "reply", Map.of("id", b.get("id"), "title", b.get("title")))).toList();
@@ -37,10 +42,10 @@ public class WhatsAppClient {
                 "messaging_product", "whatsapp",
                 "to", to,
                 "type", "interactive",
-                "interactive", Map.of(
-                        "type", "button",
-                        "body", Map.of("text", body),
-                        "action", Map.of("buttons", actions))));
+                "interactive", headerMediaId == null
+                        ? Map.of("type", "button", "body", Map.of("text", body), "action", Map.of("buttons", actions))
+                        : Map.of("type", "button", "header", Map.of("type", "image", "image", Map.of("id", headerMediaId)),
+                                "body", Map.of("text", body), "action", Map.of("buttons", actions))));
     }
 
     /** A list message (at most 10 rows in total). rows are {id, title}. */
@@ -64,6 +69,59 @@ public class WhatsAppClient {
                 "to", to,
                 "type", "text",
                 "text", Map.of("body", body)));
+    }
+
+    /** A picture already uploaded to this number (its media id), with an optional caption under it (at most 1024). Plan 24. */
+    public String sendImage(String phoneNumberId, String to, String mediaId, String caption) {
+        Map<String, Object> image = caption == null || caption.isBlank()
+                ? Map.of("id", mediaId)
+                : Map.of("id", mediaId, "caption", caption);
+        return send(phoneNumberId, Map.of(
+                "messaging_product", "whatsapp",
+                "recipient_type", "individual",
+                "to", to,
+                "type", "image",
+                "image", image));
+    }
+
+    /** A document (a PDF) with its file name and an optional caption. Plan 24. */
+    public String sendDocument(String phoneNumberId, String to, String mediaId, String fileName, String caption) {
+        Map<String, Object> document = new java.util.LinkedHashMap<>();
+        document.put("id", mediaId);
+        document.put("filename", fileName);
+        if (caption != null && !caption.isBlank()) {
+            document.put("caption", caption);
+        }
+        return send(phoneNumberId, Map.of(
+                "messaging_product", "whatsapp",
+                "recipient_type", "individual",
+                "to", to,
+                "type", "document",
+                "document", document));
+    }
+
+    /** A text whose link shows Meta's preview card (the page's title and picture) above the text. Plan 24. */
+    public String sendTextWithPreview(String phoneNumberId, String to, String body) {
+        return send(phoneNumberId, Map.of(
+                "messaging_product", "whatsapp",
+                "to", to,
+                "type", "text",
+                "text", Map.of("body", body, "preview_url", true)));
+    }
+
+    /** A message with one button that opens a web page (Meta's cta_url interactive message). label: at most 20 characters. Plan 24. */
+    public String sendLinkButton(String phoneNumberId, String to, String body, String label, String url) {
+        return send(phoneNumberId, Map.of(
+                "messaging_product", "whatsapp",
+                "recipient_type", "individual",
+                "to", to,
+                "type", "interactive",
+                "interactive", Map.of(
+                        "type", "cta_url",
+                        "body", Map.of("text", body),
+                        "action", Map.of(
+                                "name", "cta_url",
+                                "parameters", Map.of("display_text", label, "url", url)))));
     }
 
     /** Asks the customer for permission to call them (free-form: only inside the 24-hour window). Plan 11, Phase 2. */

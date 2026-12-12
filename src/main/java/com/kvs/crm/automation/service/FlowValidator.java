@@ -31,7 +31,7 @@ public final class FlowValidator {
     static final String ERROR = "error";
     static final String WARNING = "warning";
 
-    static final Set<String> TYPES = Set.of("start", "send_message", "send_buttons", "send_list", "collect_input", "condition", "set_field", "book_appointment",
+    static final Set<String> TYPES = Set.of("start", "send_message", "send_link", "send_image", "send_document", "send_buttons", "send_list", "collect_input", "condition", "set_field", "book_appointment",
             "ask_call_permission", "wait_call_permission", "send_template", "start_flow", "route", "end");
     /** Steps that wait for the customer; a loop must pass through one of them */
     static final Set<String> WAITING = Set.of("send_buttons", "send_list", "collect_input", "wait_call_permission");
@@ -47,6 +47,8 @@ public final class FlowValidator {
     static final Pattern KEY = Pattern.compile("^[a-z0-9_]{1,40}$");
     /** Meta allows 3 reply buttons per message */
     static final int MAX_BUTTONS = 3;
+    /** Meta's limit for a picture's caption */
+    static final int CAPTION_MAX = 1024;
 
     private FlowValidator() {
     }
@@ -139,7 +141,7 @@ public final class FlowValidator {
             return t;
         }
         switch (n.type() == null ? "" : n.type()) {
-            case "start", "send_message", "set_field", "collect_input", "ask_call_permission", "send_template" -> t.add(ref(c, "next"));
+            case "start", "send_message", "send_link", "send_image", "send_document", "set_field", "collect_input", "ask_call_permission", "send_template" -> t.add(ref(c, "next"));
             case "wait_call_permission" -> {
                 t.add(ref(c, "accept_next"));
                 t.add(ref(c, "reject_next"));
@@ -191,11 +193,17 @@ public final class FlowValidator {
         if (c == null) {
             return;
         }
-        if (type.equals("send_message") || type.equals("send_buttons") || type.equals("send_list") || type.equals("collect_input")) {
+        if (type.equals("send_message") || type.equals("send_link") || type.equals("send_buttons") || type.equals("send_list") || type.equals("collect_input")) {
             checkText(key, c.get("text"), "text_missing", "The message text is empty", out);
         }
         switch (type) {
-            case "send_buttons" -> checkButtons(key, c.path("buttons"), out);
+            case "send_buttons" -> {
+                checkButtons(key, c.path("buttons"), out);
+                // Plan 24: an optional picture above the question; when the step names one, it must be an uploaded picture
+                if (c.hasNonNull("image_id") && FlowLogic.uuidOrNull(c.path("image_id").asText("")) == null) {
+                    out.add(new Issue(ERROR, key, "no_image", "Add the picture again, or remove it"));
+                }
+            }
             case "send_list" -> {
                 String source = c.path("source").asText("static");
                 if (!SOURCES.contains(source)) {
@@ -224,6 +232,41 @@ public final class FlowValidator {
                 String target = c.path("flow").asText("");
                 if (!target.matches("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")) {
                     out.add(new Issue(ERROR, key, "no_flow", "Pick the flow to hand the customer over to"));
+                }
+            }
+            case "send_image" -> {
+                // Plan 24: the picture is uploaded from the editor, which keeps its id; the caption is optional
+                if (FlowLogic.uuidOrNull(c.path("image_id").asText("")) == null) {
+                    out.add(new Issue(ERROR, key, "no_image", "Add the picture to send"));
+                }
+                if (FlowLogic.text(c.get("caption")).length() > CAPTION_MAX) {
+                    out.add(new Issue(ERROR, key, "caption_too_long", "The caption is longer than 1024 characters"));
+                }
+            }
+            case "send_document" -> {
+                // Plan 24: the PDF is uploaded from the editor, which keeps its id; the caption is optional
+                if (FlowLogic.uuidOrNull(c.path("document_id").asText("")) == null) {
+                    out.add(new Issue(ERROR, key, "no_document", "Add the PDF to send"));
+                }
+                if (FlowLogic.text(c.get("caption")).length() > CAPTION_MAX) {
+                    out.add(new Issue(ERROR, key, "caption_too_long", "The caption is longer than 1024 characters"));
+                }
+            }
+            case "send_link" -> {
+                // Plan 24: an https link, and a button label (20 characters) unless it is sent as a link preview
+                if (!FlowLogic.linkOk(c.path("url").asText(""))) {
+                    out.add(new Issue(ERROR, key, "bad_url", "Enter a link that starts with https://"));
+                }
+                String style = c.path("style").asText("button");
+                if (!"button".equals(style) && !"preview".equals(style)) {
+                    out.add(new Issue(ERROR, key, "bad_style", "The link is sent as a button or with a preview"));
+                } else if ("button".equals(style)) {
+                    String label = FlowLogic.text(c.get("button_label"));
+                    if (label.isBlank()) {
+                        out.add(new Issue(ERROR, key, "label_missing", "The button label is empty"));
+                    } else if (label.length() > FlowEngine.BUTTON_TITLE_MAX) {
+                        out.add(new Issue(ERROR, key, "label_too_long", "The button label is longer than 20 characters"));
+                    }
                 }
             }
             case "ask_call_permission" -> checkText(key, c.get("text"), "text_missing", "The question is empty", out);

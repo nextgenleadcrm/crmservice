@@ -144,9 +144,12 @@ public class FlowEngine {
     private final AppointmentService appointments;
     private final Clock clock;
     private final TemplateService templates;
+    private final FlowMedia media;
 
     public FlowEngine(JdbcTemplate jdbc, ObjectMapper json, ContactMessenger messenger, RoutingEngine routing, LeadBranch leadBranch,
-                      BusinessHours hours, SlotService slotService, AppointmentService appointments, Clock clock, TemplateService templates) {
+                      BusinessHours hours, SlotService slotService, AppointmentService appointments, Clock clock, TemplateService templates,
+                      FlowMedia media) {
+        this.media = media;
         this.jdbc = jdbc;
         this.json = json;
         this.messenger = messenger;
@@ -513,12 +516,53 @@ public class FlowEngine {
                         event(run, "SENT", node.key(), Map.of());
                         key = c.path("next").asText(null);
                     }
+                    case "send_image" -> {
+                        // Plan 24: the step's picture, with its caption (placeholders filled). A picture that is gone is a failed send.
+                        String caption = fill(FlowLogic.text(c.path("caption")), run, now);
+                        var picture = file(c, "image_id", FlowMedia.Kind.IMAGE).orElseThrow(() -> new IllegalStateException("image_missing"));
+                        String metaId = messenger.sendImage(run.contactId(), picture, caption);
+                        record(run, "image", caption.isBlank() ? null : caption, metaId, picture,
+                                FlowLogic.uuidOrNull(c.path("image_id").asText("")), now);
+                        event(run, "SENT", node.key(), Map.of());
+                        key = c.path("next").asText(null);
+                    }
+                    case "send_document" -> {
+                        // Plan 24: the step's PDF, under its file name, with its caption. A PDF that is gone is a failed send.
+                        String caption = fill(FlowLogic.text(c.path("caption")), run, now);
+                        var document = file(c, "document_id", FlowMedia.Kind.DOCUMENT)
+                                .orElseThrow(() -> new IllegalStateException("document_missing"));
+                        String metaId = messenger.sendDocument(run.contactId(), document, caption);
+                        record(run, "document", caption.isBlank() ? document.fileName() : caption, metaId, document,
+                                FlowLogic.uuidOrNull(c.path("document_id").asText("")), now);
+                        event(run, "SENT", node.key(), Map.of());
+                        key = c.path("next").asText(null);
+                    }
+                    case "send_link" -> {
+                        // Plan 24: a button that opens the page, or the text with the link and Meta's preview
+                        String body = fill(FlowLogic.text(c.path("text")), run, now);
+                        String url = c.path("url").asText("");
+                        boolean preview = "preview".equals(c.path("style").asText("button"));
+                        String shown = preview ? FlowLogic.withUrl(body, url) : body;
+                        String label = FlowLogic.truncate(FlowLogic.text(c.path("button_label")), BUTTON_TITLE_MAX);
+                        String metaId = messenger.sendLink(run.contactId(), shown, label, url, preview);
+                        record(run, preview ? "text" : "interactive", preview ? shown : shown + "\n" + url, metaId, now);
+                        event(run, "SENT", node.key(), Map.of());
+                        key = c.path("next").asText(null);
+                    }
                     case "send_buttons" -> {
                         String body = fill(FlowLogic.text(c.path("text")), run, now);
                         List<Map<String, String>> buttons = options(node, run).stream()
                                 .map(o -> button(o.replyId(), FlowLogic.truncate(o.title(), BUTTON_TITLE_MAX))).toList();
-                        String metaId = messenger.sendButtons(run.contactId(), body, buttons);
-                        record(run, "interactive", body, metaId, now);
+                        // Plan 24: an optional picture above the question. One that is gone is a failed send, like Send a picture.
+                        var picture = c.hasNonNull("image_id")
+                                ? file(c, "image_id", FlowMedia.Kind.IMAGE).orElseThrow(() -> new IllegalStateException("image_missing"))
+                                : null;
+                        String metaId = messenger.sendButtons(run.contactId(), body, buttons, picture);
+                        if (picture != null) {
+                            record(run, "interactive", body, metaId, picture, FlowLogic.uuidOrNull(c.path("image_id").asText("")), now);
+                        } else {
+                            record(run, "interactive", body, metaId, now);
+                        }
                         return wait(run, node, now);
                     }
                     case "send_list" -> {
@@ -658,6 +702,12 @@ public class FlowEngine {
         end(run, "ROUTED", "too_many_steps", now);
         routeLead(run.dealId(), now);
         return Outcome.ROUTED;
+    }
+
+    /** A step's file (plan 24) named by its config's idField, when it exists and is of this kind */
+    private Optional<com.kvs.crm.channel.service.MediaUploads.Media> file(JsonNode c, String idField, FlowMedia.Kind kind) {
+        UUID id = FlowLogic.uuidOrNull(c.path(idField).asText(""));
+        return id == null ? Optional.empty() : media.media(id, kind);
     }
 
     private Outcome wait(Run run, Node node, Instant now) {
@@ -1153,6 +1203,15 @@ public class FlowEngine {
     /** Stores what the flow sent in the lead's conversation, read now because a branch move can change it */
     private void record(Run run, String type, String body, String metaId, Instant now) {
         record(run, type, body, metaId, null, now);
+    }
+
+    /** Stores a sent message with the flow file it carried (plan 24), so the conversation view can show it */
+    private void record(Run run, String type, String body, String metaId, com.kvs.crm.channel.service.MediaUploads.Media file,
+                        UUID fileId, Instant now) {
+        UUID conversation = jdbc.queryForObject("SELECT conversation_id FROM deals WHERE id = ?", UUID.class, run.dealId());
+        if (conversation != null) {
+            messenger.recordBotMessage(conversation, type, body, metaId, null, FlowMedia.URL_PREFIX + fileId, file.contentType(), now);
+        }
     }
 
     /** Stores a sent message in the lead's conversation; templateName is the approved template it was, or null */

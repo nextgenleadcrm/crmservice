@@ -185,6 +185,49 @@ class FlowValidatorTest {
         assertThat(errorCodes(validate("NEW_LEAD", "start", nodes))).doesNotContain("text_missing");
     }
 
+    @Test
+    void aPictureStepNeedsItsPictureAndAShortCaption() {
+        List<Node> nodes = validLeadFlow();
+        nodes.set(1, node("ask", "send_image", "{\"image_id\":\"5b8f1c3e-2d4a-4e6b-9c1d-7a2b3c4d5e6f\",\"next\":\"route\"}"));
+        assertThat(errorCodes(validate("NEW_LEAD", "start", nodes))).isEmpty();
+
+        nodes.set(1, node("ask", "send_image", "{\"caption\":\"Our clinic\",\"next\":\"route\"}"));
+        assertThat(errorCodes(validate("NEW_LEAD", "start", nodes))).containsExactly("no_image");
+
+        nodes.set(1, node("ask", "send_image", "{\"image_id\":\"5b8f1c3e-2d4a-4e6b-9c1d-7a2b3c4d5e6f\",\"caption\":\"" + "x".repeat(1025) + "\",\"next\":\"route\"}"));
+        assertThat(errorCodes(validate("NEW_LEAD", "start", nodes))).containsExactly("caption_too_long");
+    }
+
+    @Test
+    void aDocumentStepNeedsItsPdfAndAButtonPictureMustBeAnUpload() {
+        List<Node> nodes = validLeadFlow();
+        nodes.set(1, node("ask", "send_document", "{\"document_id\":\"5b8f1c3e-2d4a-4e6b-9c1d-7a2b3c4d5e6f\",\"next\":\"route\"}"));
+        assertThat(errorCodes(validate("NEW_LEAD", "start", nodes))).isEmpty();
+
+        nodes.set(1, node("ask", "send_document", "{\"caption\":\"Prices\",\"next\":\"route\"}"));
+        assertThat(errorCodes(validate("NEW_LEAD", "start", nodes))).containsExactly("no_document");
+
+        nodes.set(1, node("ask", "send_buttons", "{\"text\":\"Visit?\",\"image_id\":\"nope\",\"buttons\":[{\"reply_id\":\"y\",\"title\":\"Yes\",\"next\":\"route\"}]}"));
+        assertThat(errorCodes(validate("NEW_LEAD", "start", nodes))).containsExactly("no_image");
+    }
+
+    @Test
+    void aLinkNeedsAnHttpsUrlAndAShortButtonLabel() {
+        List<Node> nodes = validLeadFlow();
+        nodes.set(1, node("ask", "send_link", "{\"text\":\"Find us\",\"button_label\":\"Open map\",\"url\":\"https://maps.example.com/a\",\"next\":\"route\"}"));
+        assertThat(errorCodes(validate("NEW_LEAD", "start", nodes))).isEmpty();
+
+        nodes.set(1, node("ask", "send_link", "{\"text\":\"Find us\",\"button_label\":\"Open map\",\"url\":\"http://maps.example.com\",\"next\":\"route\"}"));
+        assertThat(errorCodes(validate("NEW_LEAD", "start", nodes))).containsExactly("bad_url");
+
+        nodes.set(1, node("ask", "send_link", "{\"text\":\"Find us\",\"button_label\":\"Open the map of our clinic\",\"url\":\"https://maps.example.com\",\"next\":\"route\"}"));
+        assertThat(errorCodes(validate("NEW_LEAD", "start", nodes))).containsExactly("label_too_long");
+
+        // A link preview needs no button label
+        nodes.set(1, node("ask", "send_link", "{\"text\":\"Find us\",\"style\":\"preview\",\"url\":\"https://maps.example.com\",\"next\":\"route\"}"));
+        assertThat(errorCodes(validate("NEW_LEAD", "start", nodes))).isEmpty();
+    }
+
     /** start → ask_address (typed) → route */
     private static List<Node> collectFlow(String config) {
         List<Node> nodes = new ArrayList<>();
