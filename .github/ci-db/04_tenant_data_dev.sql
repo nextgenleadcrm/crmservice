@@ -25,7 +25,10 @@ INSERT INTO __TENANT_SCHEMA__.skill (id, tenant_id, type, code, label) VALUES
     ('b1000000-0000-4000-8000-000000000001', '__TENANT_ID__', 'LANGUAGE', 'en', 'English'),
     ('b1000000-0000-4000-8000-000000000002', '__TENANT_ID__', 'LANGUAGE', 'hi', 'Hindi'),
     ('b1000000-0000-4000-8000-000000000011', '__TENANT_ID__', 'PRODUCT', 'product-a', 'Product A'),
-    ('b1000000-0000-4000-8000-000000000012', '__TENANT_ID__', 'PRODUCT', 'product-b', 'Product B')
+    ('b1000000-0000-4000-8000-000000000012', '__TENANT_ID__', 'PRODUCT', 'product-b', 'Product B'),
+    -- The specialities of the seeded doctors, as products: a doctor is offered for a product whose code is the speciality's code
+    ('b1000000-0000-4000-8000-000000000013', '__TENANT_ID__', 'PRODUCT', 'general-physician', 'General physician'),
+    ('b1000000-0000-4000-8000-000000000014', '__TENANT_ID__', 'PRODUCT', 'dermatologist', 'Dermatologist')
 ON CONFLICT (type, code) DO NOTHING;
 
 -- Rep profiles: capacity and weight (defaults from docs/plans/03-data-model.md, varied on purpose)
@@ -97,9 +100,11 @@ CROSS JOIN generate_series(1, 6) AS d(dow)
 WHERE NOT EXISTS (SELECT 1 FROM __TENANT_SCHEMA__.rep_shift s WHERE s.user_id = u.user_id);
 
 -- Doctors for appointment booking (docs/plans/08-appointment-booking.md). Fake names; hours Mon-Sat, 15-minute slots.
-INSERT INTO __TENANT_SCHEMA__.doctor (id, tenant_id, name, speciality, languages, slot_minutes, fee, active) VALUES
-    ('c1000000-0000-4000-8000-000000000001', '__TENANT_ID__', 'Dr Anjali Mehta', 'General physician', '{en,hi}', 15, 500.00, true),
-    ('c1000000-0000-4000-8000-000000000002', '__TENANT_ID__', 'Dr Rakesh Iyer', 'Dermatologist', '{en}', 15, 800.00, true)
+INSERT INTO __TENANT_SCHEMA__.doctor (id, tenant_id, name, speciality, languages, slot_minutes, fee, active, branch_id) VALUES
+    ('c1000000-0000-4000-8000-000000000001', '__TENANT_ID__', 'Dr Anjali Mehta', 'General physician', '{en,hi}', 15, 500.00, true,
+     (SELECT id FROM __TENANT_SCHEMA__.branch WHERE code = 'MAIN')),
+    ('c1000000-0000-4000-8000-000000000002', '__TENANT_ID__', 'Dr Rakesh Iyer', 'Dermatologist', '{en}', 15, 800.00, true,
+     (SELECT id FROM __TENANT_SCHEMA__.branch WHERE code = 'MAIN'))
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO __TENANT_SCHEMA__.doctor_schedule (tenant_id, doctor_id, day_of_week, start_time, end_time)

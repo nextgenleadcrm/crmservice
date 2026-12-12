@@ -34,16 +34,8 @@ CREATE TABLE common.users (
     created_at     timestamptz  NOT NULL DEFAULT now()
 );
 
--- ===== who changed which user, and when (no passwords) =====
-CREATE TABLE common.user_audit (
-    id          uuid         PRIMARY KEY DEFAULT gen_random_uuid(),
-    tenant_id   varchar(100) NOT NULL,
-    actor_id    uuid,
-    target_id   uuid         NOT NULL,
-    action      text         NOT NULL CHECK (action IN ('CREATED','RESET','DEACTIVATED','REACTIVATED','ROLE_CHANGED','PASSWORD_CHANGED','DETAILS_CHANGED','PASSWORD_RECOVERED')),
-    created_at  timestamptz  NOT NULL DEFAULT now()
-);
-CREATE INDEX ix_user_audit_target ON common.user_audit(target_id, created_at);
+-- The user log (user_audit) is in each tenant's schema (03_tenant_schema.sql, docs/plans/18-second-tenant.md, S6):
+-- databases from before release 2.3 keep common.user_audit as a backup.
 
 -- ===== forgot password: a 6-digit code sent on WhatsApp (only its BCrypt hash is stored; plan 12, Phase 3) =====
 CREATE TABLE common.password_recovery (
@@ -64,8 +56,12 @@ CREATE TABLE common.channel_number (
     external_id  text         NOT NULL,   -- WhatsApp phone_number_id, or the ExoPhone in E.164
     tenant_id    varchar(100) NOT NULL,
     label        text,
+    -- A WhatsApp number's Business Account. A template status webhook names only the account, so the tenant is found here
+    -- (it replaced common.waba_tenant, release 2.4). One account belongs to one tenant: WhatsAppNumberService refuses another.
+    waba_id      text,
     PRIMARY KEY (provider, external_id)
 );
+CREATE INDEX ix_channel_number_waba ON common.channel_number(waba_id) WHERE waba_id IS NOT NULL;
 
 -- Tenant registry read by ms-core (TenancyRoutingFilter / TenantSchemaResolver). Copied from School ERP.
 CREATE TABLE IF NOT EXISTS common.tenant_schemas (
@@ -76,7 +72,30 @@ CREATE TABLE IF NOT EXISTS common.tenant_schemas (
     activated_at timestamp with time zone,
     display_name varchar(120),
     CONSTRAINT tenant_schemas_pkey PRIMARY KEY (tenant_id),
-    CONSTRAINT tenant_schemas_schema_name_key UNIQUE (schema_name)
+    CONSTRAINT tenant_schemas_schema_name_key UNIQUE (schema_name),
+    -- crmservice loads these rows into its router every 30 seconds (kvs.tenancy.registry=db, docs/plans/18-second-tenant.md,
+    -- S3). ms-core refuses the WHOLE load when one row is malformed, so a bad row would stop every later tenant from being
+    -- routed. The database refuses such a row instead: a plain schema name (ms-core's own rule) that is not common, public or
+    -- a system schema, and a lower-case tenant id (ms-core lower-cases it; common.users.tenant_id is matched as written).
+    CONSTRAINT tenant_schemas_tenant_id_lower_check CHECK (tenant_id = lower(tenant_id)),
+    CONSTRAINT tenant_schemas_schema_name_check CHECK (
+        schema_name ~ '^[a-z][a-z0-9_]{0,62}$' AND schema_name NOT IN ('common', 'public', 'information_schema') AND schema_name !~ '^pg_')
+);
+
+-- Whether a tenant is paused. ms-core's registry reads this table every 30 seconds (select tenant_id from common.tenants
+-- where status = 'SUSPENDED'); it reads no other column. A SUSPENDED tenant gets 403 TENANT_SUSPENDED on every request, its
+-- scheduled jobs don't run, and its webhooks are refused (its app secret is not used). Nothing is deleted. To pause or resume:
+--   UPDATE common.tenants SET status = 'SUSPENDED', status_note = 'unpaid invoice', status_changed_at = now() WHERE tenant_id = '<uuid>';
+-- Paused is not the same as common.tenant_schemas.status: a paused tenant keeps its ACTIVE registry row, so apply-release.ps1
+-- still brings its schema up to date. Every tenant has a row (02_common_data.sql makes it); a tenant with no row is not paused.
+CREATE TABLE IF NOT EXISTS common.tenants (
+    tenant_id         varchar(100) NOT NULL,
+    status            varchar(20)  NOT NULL DEFAULT 'ACTIVE',
+    status_note       text,
+    status_changed_at timestamptz  NOT NULL DEFAULT now(),
+    CONSTRAINT tenants_pkey PRIMARY KEY (tenant_id),
+    CONSTRAINT tenants_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES common.tenant_schemas(tenant_id) ON DELETE CASCADE,
+    CONSTRAINT tenants_status_check CHECK (status IN ('ACTIVE', 'SUSPENDED'))
 );
 
 -- Scheduled jobs run once across instances (ms-core JobLock). Copied from School ERP.
@@ -89,28 +108,32 @@ CREATE TABLE IF NOT EXISTS common.scheduled_job_lock (
 );
 
 -- ===== channel settings: the Meta app and Exotel secrets (encrypted; see docs/plans/09-channel-settings.md) =====
--- App-level values the public webhooks check before any tenant is known. value_enc is "v1:<iv>:<ciphertext+tag>" (AES-256-GCM).
-CREATE TABLE common.channel_secret (
-    provider    text        NOT NULL CHECK (provider IN ('WHATSAPP','EXOTEL')),
-    name        text        NOT NULL CHECK (name IN ('app_id','app_secret','verify_token','url_secret')),
-    value_enc   text        NOT NULL,
-    previous_enc   text,                  -- the value before the last rotation, still accepted until previous_until
-    previous_until timestamptz,
-    updated_by  uuid        NOT NULL REFERENCES common.users(id),
-    updated_at  timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (provider, name)
-);
+-- These now live in each tenant's schema (table channel_secret in 03_tenant_schema.sql), so one tenant's admin can't change
+-- another's values (docs/plans/18-second-tenant.md, B1). Databases from before release 2.3 still have common.channel_secret
+-- as a backup of the copied rows; a later release drops it.
 
--- ===== channel settings that are not secrets: the public address the webhook and Exotel URLs are built from =====
-CREATE TABLE common.channel_setting (
-    name        text        PRIMARY KEY CHECK (name IN ('public_url', 'billing_template_outside_window', 'billing_spend_alert')),
+-- ===== platform settings: values that are one for the whole service, not a tenant's choice =====
+-- Today only public_url, the address the webhook and Exotel URLs are built from. Tenant admins can read it but not change it:
+-- it is set from CRM_PUBLIC_URL, or by the operator with psql (docs/plans/18-second-tenant.md, B2). The billing switches that
+-- used to share this table (common.channel_setting) are per tenant now: table tenant_setting in 03_tenant_schema.sql.
+-- Databases from before release 2.3 still have common.channel_setting as a backup of the copied rows; a later release drops it.
+CREATE TABLE common.platform_setting (
+    name        text        PRIMARY KEY CHECK (name IN ('public_url')),
     value       text        NOT NULL,
-    updated_by  uuid        NOT NULL REFERENCES common.users(id),
+    updated_by  uuid,                          -- the user who last changed it, when known; the operator's psql leaves it empty
     updated_at  timestamptz NOT NULL DEFAULT now()
 );
 
--- ===== WhatsApp Business Account -> tenant, for template status webhooks (migration 2026-12-09-waba-tenant.sql) =====
-CREATE TABLE IF NOT EXISTS common.waba_tenant (
-    waba_id    text         PRIMARY KEY,
-    tenant_id  varchar(100) NOT NULL
+-- common.waba_tenant (WhatsApp Business Account -> tenant) is gone: the account is common.channel_number.waba_id (release 2.4).
+-- Databases from before release 2.4 still have the table as a backup; a later release drops it.
+
+-- ===== which release scripts ran on which schema (database/migrations/apply-release.ps1; docs/plans/18-second-tenant.md, S1) =====
+-- A script that touches a tenant schema is recorded once per schema; one that touches only common is recorded as 'common'.
+-- A schema built from this master file already has every change in the release folders, so deploy-crm-db.ps1 and
+-- onboard-tenant.ps1 record those scripts here when they build it; apply-release.ps1 then runs only later releases.
+CREATE TABLE IF NOT EXISTS common.schema_migration (
+    schema_name text        NOT NULL,   -- a tenant schema, or 'common'
+    script      text        NOT NULL,   -- 'release-2.3/2026-12-13-channel-secret-tenant-schema.sql'
+    applied_at  timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (schema_name, script)
 );
