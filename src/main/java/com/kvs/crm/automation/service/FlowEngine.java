@@ -96,6 +96,11 @@ public class FlowEngine {
     /** Hand-overs one customer can go through in a row (outside hours → Lead intake → Product sale is two) */
     static final int MAX_HAND_OVERS = 3;
     static final String MORE_TIMES = "more:";
+    /** How long after a run ended a tap on its menu is still answered (IF-0001): WhatsApp's customer window */
+    static final Duration RESUME_WINDOW = Duration.ofHours(24);
+    /** The one reply to a tap on an old menu that can't resume its run (IF-0001) */
+    static final String STALE_TAP_TEXT = "Thanks! Our team will reply to you here soon.";
+    static final String STALE_TAP_TEXT_HI = "धन्यवाद! हमारी टीम जल्द ही यहाँ आपको जवाब देगी।";
     static final DateTimeFormatter DAY_TITLE = DateTimeFormatter.ofPattern("EEE d MMM", Locale.ENGLISH);
     static final DateTimeFormatter TIME_TITLE = DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH);
     static final int BUTTON_TITLE_MAX = 20;
@@ -273,7 +278,8 @@ public class FlowEngine {
         }
         Run run = activeRuns("contact_id = ?", contactId).stream().findFirst().orElse(null);
         if (run == null) {
-            return false;
+            // IF-0001: a tap on a menu whose run has already ended
+            return replyId != null && lateTap(contactId, replyId, text, now);
         }
         Flow flow = flow(run.flowId());
         Map<String, Node> nodes = nodes(run.flowId());
@@ -354,6 +360,85 @@ public class FlowEngine {
             }
         }
         return true;
+    }
+
+    /**
+     * A tap that arrives after the contact's latest run ended (bug IF-0001: the WhatsApp buttons stay tappable after a
+     * timeout). Only for a run that ended in the last RESUME_WINDOW, on a lead that is still open, with no rep message
+     * since the run ended (a rep who wrote answers the customer, not the flow).
+     * <ul>
+     *   <li>The run timed out on a menu (buttons or a fixed list), its flow is unchanged and the tap is one of that menu's
+     *   options: the run is reopened and handles the tap as if it had come in time.</li>
+     *   <li>Otherwise, a tap on any other menu of that flow: one short reply per run, saying the team will answer.</li>
+     * </ul>
+     * Returns whether the tap was handled.
+     */
+    private boolean lateTap(UUID contactId, String replyId, String text, Instant now) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT r.id, r.flow_id, r.deal_id, r.status, r.current_node_key, r.ended_at, "
+                        + "r.flow_version = f.version AS same_version FROM flow_run r "
+                        + "JOIN flow f ON f.id = r.flow_id JOIN deals d ON d.id = r.deal_id "
+                        + "WHERE r.contact_id = ? AND d.status = 'open' ORDER BY r.started_at DESC LIMIT 1", contactId);
+        if (rows.isEmpty()) {
+            return false;
+        }
+        Map<String, Object> last = rows.get(0);
+        Timestamp ended = (Timestamp) last.get("ended_at");
+        if (ended == null || ended.toInstant().isBefore(now.minus(RESUME_WINDOW))) {
+            return false;
+        }
+        UUID dealId = (UUID) last.get("deal_id");
+        Boolean repWrote = jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM messages m JOIN deals d ON d.conversation_id = m.conversation_id "
+                + "WHERE d.id = ? AND m.sender_type = 'agent' AND m.created_at > ?)", Boolean.class, dealId, ended);
+        if (Boolean.TRUE.equals(repWrote)) {
+            return false;
+        }
+        Run run = new Run((UUID) last.get("id"), (UUID) last.get("flow_id"), contactId, dealId,
+                (String) last.get("current_node_key"), 0);
+        Map<String, Node> nodes = nodes(run.flowId());
+        Node node = run.currentKey() == null ? null : nodes.get(run.currentKey());
+        boolean sameMenu = "TIMED_OUT".equals(last.get("status")) && Boolean.TRUE.equals(last.get("same_version"))
+                && node != null && fixedMenu(node) && offers(node, run, replyId);
+        if (sameMenu && reopen(run, now)) {
+            event(run, "RESUMED", node.key(), payload("replyId", replyId, "afterSeconds",
+                    String.valueOf(Duration.between(ended.toInstant(), now).toSeconds())));
+            return onCustomerReply(contactId, replyId, text, now);
+        }
+        boolean flowTap = nodes.values().stream().anyMatch(n -> fixedMenu(n) && offers(n, run, replyId));
+        Integer acknowledged = jdbc.queryForObject("SELECT count(*) FROM flow_run_event WHERE run_id = ? AND event_type = 'STALE_TAP'",
+                Integer.class, run.id());
+        if (!flowTap || acknowledged == null || acknowledged > 0) {
+            return false;
+        }
+        String body = "hi".equals(contactLanguage(contactId)) ? STALE_TAP_TEXT_HI : STALE_TAP_TEXT;
+        String metaId;
+        try {
+            metaId = messenger.sendText(contactId, body);
+        } catch (RuntimeException e) {
+            log.warn("Flow could not answer a late tap: {}", e.getMessage());
+            return false;
+        }
+        record(run, "text", body, metaId, now);
+        event(run, "STALE_TAP", run.currentKey(), payload("replyId", replyId, "status", String.valueOf(last.get("status"))));
+        return true;
+    }
+
+    /** Buttons or a fixed list: the options a late tap can still mean the same thing (data lists such as slots go stale) */
+    private static boolean fixedMenu(Node node) {
+        return "send_buttons".equals(node.type())
+                || ("send_list".equals(node.type()) && "static".equals(node.config().path("source").asText("static")));
+    }
+
+    private boolean offers(Node node, Run run, String replyId) {
+        return options(node, run).stream().anyMatch(o -> o.replyId().equals(replyId));
+    }
+
+    /** Makes a timed-out run active again, unless the contact has started another run since */
+    private boolean reopen(Run run, Instant now) {
+        return jdbc.update("UPDATE flow_run SET status = 'ACTIVE', end_reason = NULL, ended_at = NULL, reprompt_count = 0, "
+                + "last_advanced_at = ? WHERE id = ? AND status = 'TIMED_OUT' "
+                + "AND NOT EXISTS (SELECT 1 FROM flow_run o WHERE o.contact_id = ? AND o.status = 'ACTIVE')",
+                Timestamp.from(now), run.id(), run.contactId()) == 1;
     }
 
     /** Ends the runs that waited longer than their flow's timeout, and routes their leads. Returns how many. */
