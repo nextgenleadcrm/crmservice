@@ -336,7 +336,7 @@ class BroadcastSendIT {
         assertThatThrownBy(() -> as(() -> broadcasts.send(rep, id))).isInstanceOf(ApiException.class);
         assertThatThrownBy(() -> as(() -> broadcasts.cancel(rep, id))).isInstanceOf(ApiException.class);
         assertThatThrownBy(() -> as(() -> broadcasts.retryFailed(rep, id))).isInstanceOf(ApiException.class);
-        assertThatThrownBy(() -> as(() -> broadcasts.recipients(rep, id, null, 0, 50))).isInstanceOf(ApiException.class);
+        assertThat(as(() -> broadcasts.recipients(rep, id, null, 0, 50))).isNotNull(); // reps read the recipients
     }
 
     @Test

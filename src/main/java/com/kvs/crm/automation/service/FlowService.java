@@ -108,10 +108,12 @@ public class FlowService {
     private final ObjectMapper json;
     private final Clock clock;
     private final FlowEngine engine;
+    private final FlowMedia media;
 
     public FlowService(JdbcTemplate jdbc, LeadAccess access, BotSettingsService botSettings, FlowSettingsService flowSettings,
-                       ObjectMapper json, Clock clock, FlowEngine engine) {
+                       ObjectMapper json, Clock clock, FlowEngine engine, FlowMedia media) {
         this.engine = engine;
+        this.media = media;
         this.jdbc = jdbc;
         this.access = access;
         this.botSettings = botSettings;
@@ -286,6 +288,8 @@ public class FlowService {
             insertNode(id, n.key(), n.type() == null ? "" : n.type(), config,
                     n.x() == null ? 0 : n.x(), n.y() == null ? index * 120 : n.y());
         }
+        // Pictures no step names any more go a day after their upload (plan 24)
+        media.cleanUp();
         return get(caller, id);
     }
 

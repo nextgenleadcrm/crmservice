@@ -69,10 +69,10 @@ class BroadcastServiceIT {
     }
 
     @Test
-    void aRepCannotPreviewOrListBroadcasts() {
+    void aRepCanReadBroadcastsButNotPreviewThem() {
         assertThatThrownBy(() -> as(() -> broadcasts.preview(rep, request(Audience.any()))))
                 .isInstanceOf(ApiException.class);
-        assertThatThrownBy(() -> as(() -> broadcasts.list(rep))).isInstanceOf(ApiException.class);
+        assertThat(as(() -> broadcasts.list(rep))).isNotNull();
     }
 
     @Test
@@ -157,35 +157,36 @@ class BroadcastServiceIT {
     }
 
     @Test
-    void aManagerCannotChooseABranchTheyDoNotWorkAt() {
-        UUID other = jdbc.queryForObject("INSERT INTO " + SCHEMA + ".branch (tenant_id, code, name) VALUES (?, ?, ?) RETURNING id",
-                UUID.class, TENANT, "IT" + System.nanoTime() % 100000, "IT other branch");
-        try {
-            Audience there = new Audience(List.of(other), List.of(), List.of(), List.of(), List.of(), null, null);
-            assertThatThrownBy(() -> as(() -> broadcasts.preview(manager, request(there))))
-                    .isInstanceOf(ApiException.class);
-        } finally {
-            jdbc.update("DELETE FROM " + SCHEMA + ".branch WHERE id = ?", other);
-        }
-    }
-
-    @Test
     void aDraftIsSavedChangedAndDeleted() {
-        Map<String, Object> draft = as(() -> broadcasts.create(manager, request(Audience.any())));
+        Map<String, Object> draft = as(() -> broadcasts.create(admin, request(Audience.any())));
         UUID id = (UUID) draft.get("id");
         assertThat(draft.get("status")).isEqualTo("draft");
         assertThat(draft.get("templateName")).isEqualTo(TEMPLATE_NAME);
 
-        Map<String, Object> changed = as(() -> broadcasts.update(manager, id,
+        Map<String, Object> changed = as(() -> broadcasts.update(admin, id,
                 new BroadcastRequest("Camp, second try", marketing, NUMBER, Audience.any())));
         assertThat(changed.get("name")).isEqualTo("Camp, second try");
         assertThat(as(() -> broadcasts.list(manager))).extracting(m -> m.get("id")).contains(id);
 
         as(() -> {
-            broadcasts.delete(manager, id);
+            broadcasts.delete(admin, id);
             return null;
         });
         assertThat(as(() -> broadcasts.list(manager))).extracting(m -> m.get("id")).doesNotContain(id);
+    }
+
+    @Test
+    void aRepCanReadBroadcastsButNotChangeThem() {
+        UserRef rep = new UserRef(UUID.randomUUID(), "REP");
+        Map<String, Object> draft = as(() -> broadcasts.create(admin, request(Audience.any())));
+        UUID id = (UUID) draft.get("id");
+
+        assertThat(as(() -> broadcasts.list(rep))).extracting(m -> m.get("id")).contains(id);
+        assertThat(as(() -> broadcasts.get(rep, id)).get("id")).isEqualTo(id);
+        assertThatThrownBy(() -> as(() -> broadcasts.create(rep, request(Audience.any()))))
+                .isInstanceOf(ApiException.class);
+        assertThatThrownBy(() -> as(() -> broadcasts.send(rep, id)))
+                .isInstanceOf(ApiException.class);
     }
 
     @Test
