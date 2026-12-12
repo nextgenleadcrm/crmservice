@@ -52,6 +52,25 @@ CREATE TABLE rep_shift (
 );
 CREATE INDEX ix_rep_shift_user ON rep_shift(user_id, day_of_week);
 
+-- ===== business hours (docs/plans/18-second-tenant.md, S4): when the tenant is open, in IST =====
+-- The first-reply SLA clock runs only inside these hours, and a customer who writes outside them is told when it opens next.
+-- Each rep's own shift is rep_shift above. One row for each ISO weekday (1 = Monday ... 7 = Sunday); open_time and close_time
+-- both NULL means closed that day. A tenant starts with Monday to Saturday 10:00-19:00 and Sunday closed, which is what the
+-- service did before the hours were a table. Edited in Settings > Hours (admins). A day with no row is closed; a table with no
+-- open day at all is read as the default hours, so a mistake can't stop routing.
+CREATE TABLE business_hours (
+    day_of_week  smallint    PRIMARY KEY CHECK (day_of_week BETWEEN 1 AND 7),
+    open_time    time,
+    close_time   time,
+    updated_by   uuid,                                -- the admin who last saved it; empty on the seeded rows
+    updated_at   timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT business_hours_pair_check  CHECK ((open_time IS NULL) = (close_time IS NULL)),
+    CONSTRAINT business_hours_order_check CHECK (open_time IS NULL OR (open_time < close_time AND close_time < time '24:00:00'))
+);
+INSERT INTO business_hours (day_of_week, open_time, close_time) VALUES
+    (1, '10:00', '19:00'), (2, '10:00', '19:00'), (3, '10:00', '19:00'), (4, '10:00', '19:00'), (5, '10:00', '19:00'),
+    (6, '10:00', '19:00'), (7, NULL, NULL);
+
 CREATE TABLE skill (
     id         uuid         PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id  varchar(100) NOT NULL,
@@ -79,6 +98,7 @@ CREATE TABLE contacts (
     email             text,
     city              text,                               -- lead routing addition
     language          text,                               -- lead routing addition: a skill code
+    delivery_address  text,                               -- the delivery address saved from a product lead ("Save address to contact")
     consent_at        timestamptz,                        -- first inbound message = consent to be contacted
     created_at        timestamptz  NOT NULL DEFAULT now(),
     updated_at        timestamptz  NOT NULL DEFAULT now(),
@@ -133,6 +153,8 @@ CREATE TABLE messages (
     created_at            timestamptz  NOT NULL DEFAULT now()
 );
 CREATE INDEX ix_messages_conversation ON messages(conversation_id, created_at);
+-- The sent messages that carried a flow file (plan 24): the clean-up keeps a file a conversation still shows
+CREATE INDEX IF NOT EXISTS ix_messages_flow_media ON messages (media_url) WHERE media_url LIKE 'flow-media:%';
 
 -- ===== sales: the Leads pipeline (wacrm names) =====
 CREATE TABLE pipelines (
@@ -298,6 +320,7 @@ CREATE TABLE IF NOT EXISTS bot_settings (
     label_other        text         NOT NULL,
     product_question   text         NOT NULL,
     branch_question    text,                          -- asked when the tenant has 2+ active branches; NULL = the built-in text
+    after_hours_text   text,                          -- the reply to a new lead outside hours; NULL = the built-in text
     updated_at         timestamptz  NOT NULL DEFAULT now(),
     updated_by         text
 );
@@ -339,13 +362,31 @@ CREATE TABLE IF NOT EXISTS flow_node (
     id          uuid  PRIMARY KEY DEFAULT gen_random_uuid(),
     flow_id     uuid  NOT NULL REFERENCES flow(id) ON DELETE CASCADE,
     node_key    text  NOT NULL CHECK (node_key ~ '^[a-z0-9_]{1,40}$'),
-    node_type   text  NOT NULL CHECK (node_type IN ('start', 'send_message', 'send_buttons', 'send_list', 'collect_input', 'condition',
+    node_type   text  NOT NULL CHECK (node_type IN ('start', 'send_message', 'send_link', 'send_image', 'send_document', 'send_buttons', 'send_list', 'collect_input', 'condition',
                                                    'set_field', 'book_appointment', 'ask_call_permission', 'wait_call_permission',
                                                    'send_template', 'start_flow', 'route', 'end')),
     config      jsonb NOT NULL DEFAULT '{}',
     position_x  int   NOT NULL DEFAULT 0,   -- for the canvas (plan 16, Phase 4)
     position_y  int   NOT NULL DEFAULT 0,
     UNIQUE (flow_id, node_key)
+);
+
+-- (migration release-2.9/2027-01-02-flow-send-image.sql)
+-- The files of flow steps (plan 24): the picture of a send_image step or above an Ask with buttons step (a JPG or PNG of up to
+-- 5 MB), or the PDF of a send_document step (up to 10 MB). A step names its file by id in its config (image_id or
+-- document_id), so a duplicated flow shares it. Meta's media id per sending number is kept in whatsapp_media_upload (by
+-- sha256). A file no step names is removed a day after its upload (FlowMedia.cleanUp, on each save).
+CREATE TABLE IF NOT EXISTS flow_media (
+    id            uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
+    content_type  text        NOT NULL,
+    file_name     text        NOT NULL CHECK (char_length(file_name) <= 200),
+    bytes         bytea       NOT NULL,
+    sha256        text        NOT NULL,
+    uploaded_by   uuid        REFERENCES common.users(id),
+    uploaded_at   timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT flow_media_content_type_check CHECK (content_type IN ('image/jpeg', 'image/png', 'application/pdf')),
+    CONSTRAINT flow_media_bytes_check
+        CHECK (octet_length(bytes) BETWEEN 1 AND CASE WHEN content_type = 'application/pdf' THEN 10485760 ELSE 5242880 END)
 );
 
 -- One customer going through a flow. At most one ACTIVE run per contact.
@@ -508,7 +549,43 @@ CREATE TABLE settings_audit (
     changed_at  timestamptz NOT NULL DEFAULT now()
 );
 
--- ===== channel settings: the tenant's Exotel ExoPhones (not tied to a branch; the URL secret is in common.channel_secret) =====
+-- ===== channel settings: the tenant's Meta app values and Exotel URL secret, encrypted (docs/plans/09-channel-settings.md, 18-second-tenant.md) =====
+-- The public webhooks read these for every tenant before they know whose event it is, so each tenant's secrets sit in its own schema.
+CREATE TABLE channel_secret (
+    provider       text        NOT NULL CHECK (provider IN ('WHATSAPP','EXOTEL')),
+    name           text        NOT NULL CHECK (name IN ('app_id','app_secret','verify_token','url_secret')),
+    value_enc      text        NOT NULL,   -- "v1:<iv>:<ciphertext+tag>" (AES-256-GCM, CRM_ENCRYPTION_KEY)
+    previous_enc   text,                   -- the value before the last rotation, still accepted until previous_until
+    previous_until timestamptz,
+    updated_by     uuid        NOT NULL,
+    updated_at     timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (provider, name)
+);
+
+-- ===== tenant settings that are not secrets: the WhatsApp Billing tab's two switches (docs/plans/18-second-tenant.md, B2)
+-- and whether leads can be Buy leads (lead_buy_enabled, docs/plans/22-buy-switch.md; no row = on) =====
+-- Each tenant chooses its own, so they sit in its schema. The service's public address is not here: it is one value for the
+-- whole platform, in common.platform_setting.
+CREATE TABLE tenant_setting (
+    name        text        PRIMARY KEY CHECK (name IN ('billing_template_outside_window', 'billing_spend_alert', 'lead_buy_enabled')),
+    value       text        NOT NULL,
+    updated_by  uuid        NOT NULL,
+    updated_at  timestamptz NOT NULL DEFAULT now()
+);
+
+-- ===== which WhatsApp template a system message uses (docs/plans/18-second-tenant.md, B4) =====
+-- A tenant's templates have the names it gave them in its own WhatsApp account, so the name each system message uses is the
+-- tenant's. A purpose with no row here uses the default name from application.yml (crm.booking.templates.*,
+-- crm.password-recovery.template) or the built-in one, so a tenant that sets nothing behaves as before.
+CREATE TABLE template_binding (
+    purpose        text        PRIMARY KEY CHECK (purpose IN ('BOOKING_CONFIRMATION', 'BOOKING_RESCHEDULED', 'BOOKING_REMINDER',
+                                                              'BOOKING_CANCELLED', 'PASSWORD_RECOVERY', 'CALL_CONSENT_HI', 'MISSED_CALL_CALLBACK')),
+    template_name  text        NOT NULL CHECK (template_name ~ '^[a-z0-9_]+$' AND char_length(template_name) <= 512),
+    updated_by     uuid        NOT NULL,
+    updated_at     timestamptz NOT NULL DEFAULT now()
+);
+
+-- ===== channel settings: the tenant's Exotel ExoPhones (not tied to a branch; the URL secret is in channel_secret above) =====
 CREATE TABLE exotel_config (
     id                                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     exophone                            text        NOT NULL UNIQUE CHECK (exophone ~ '^\+[0-9]{8,15}$'),
@@ -518,19 +595,34 @@ CREATE TABLE exotel_config (
     updated_at  timestamptz NOT NULL DEFAULT now()
 );
 
+-- ===== who changed which user, and when (no passwords): the tenant's own log (docs/plans/18-second-tenant.md, S6).
+-- Before release 2.3 this was common.user_audit; release-2.3/2026-12-18-user-audit-tenant-schema.sql copies the rows. =====
+CREATE TABLE user_audit (
+    id          uuid         PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id   varchar(100) NOT NULL,
+    actor_id    uuid,
+    target_id   uuid         NOT NULL,
+    action      text         NOT NULL CHECK (action IN ('CREATED','RESET','DEACTIVATED','REACTIVATED','ROLE_CHANGED','PASSWORD_CHANGED','DETAILS_CHANGED','PASSWORD_RECOVERED')),
+    created_at  timestamptz  NOT NULL DEFAULT now()
+);
+CREATE INDEX ix_user_audit_target ON user_audit(target_id, created_at);
+
 -- ===== booking: doctors, their weekly hours and time off =====
 CREATE TABLE IF NOT EXISTS doctor (
     id            uuid         PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id     varchar(100) NOT NULL,
     name          text         NOT NULL,          -- "Dr Anjali Mehta"
-    speciality    text         NOT NULL,          -- matches a PRODUCT skill code, so routing and the bot reuse it
+    speciality    text         NOT NULL,          -- its code (lowercase, hyphens: "General physician" -> general-physician) is a PRODUCT skill code: the flow and the bot offer it for that product
     languages     text[]       NOT NULL DEFAULT '{}',
     slot_minutes  int          NOT NULL DEFAULT 15 CHECK (slot_minutes BETWEEN 5 AND 120),
     fee           numeric(12,2),
     active        boolean      NOT NULL DEFAULT true,
     user_id       uuid         REFERENCES common.users(id),   -- later: a doctor who signs in
-    created_at    timestamptz  NOT NULL DEFAULT now()
+    created_at    timestamptz  NOT NULL DEFAULT now(),
+    branch_id     uuid         NOT NULL REFERENCES branch(id),  -- the one branch the doctor works at (README terms); lists and the flow filter by it
+    deleted_at    timestamptz                                   -- set when a manager deletes the doctor (soft delete: appointments keep their doctor)
 );
+CREATE INDEX IF NOT EXISTS ix_doctor_branch ON doctor(branch_id);
 
 CREATE TABLE IF NOT EXISTS doctor_schedule (       -- weekly hours; several blocks a day allowed (morning, evening)
     id            uuid         PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -615,7 +707,7 @@ CREATE TABLE IF NOT EXISTS whatsapp_template (
     meta_id          text,
     name             text         NOT NULL CHECK (name ~ '^[a-z0-9_]+$' AND char_length(name) <= 512),
     language         text         NOT NULL DEFAULT 'en' CHECK (language IN ('en', 'hi')),
-    category         text         NOT NULL DEFAULT 'UTILITY' CHECK (category IN ('UTILITY','MARKETING')),
+    category         text         NOT NULL DEFAULT 'UTILITY' CHECK (category IN ('UTILITY','MARKETING','AUTHENTICATION')),
     header_text      text         CHECK (char_length(header_text) <= 60),
     body             text         NOT NULL CHECK (char_length(body) BETWEEN 1 AND 1024),
     footer_text      text         CHECK (char_length(footer_text) <= 60),
@@ -640,6 +732,9 @@ ALTER TABLE whatsapp_template ADD COLUMN IF NOT EXISTS call_permission boolean N
 -- whatsapp_template_image. Meta's own sample of the picture (its upload handle) is only needed at submit.
 ALTER TABLE whatsapp_template ADD COLUMN IF NOT EXISTS header_format text NOT NULL DEFAULT 'TEXT'
     CHECK (header_format IN ('TEXT', 'IMAGE'));
+-- An Authentication template's extras (plan 14): securityNote, expiryMinutes, otpType (COPY_CODE or ONE_TAP), buttonText,
+-- packageName and signatureHash (ONE_TAP). NULL for Utility and Marketing. Existing databases get it from this line.
+ALTER TABLE whatsapp_template ADD COLUMN IF NOT EXISTS auth_options jsonb;
 -- The picture of an IMAGE header, one per template (JPG or PNG, at most 5 MB)
 CREATE TABLE IF NOT EXISTS whatsapp_template_image (
     template_id   uuid        PRIMARY KEY REFERENCES whatsapp_template(id) ON DELETE CASCADE,
@@ -708,3 +803,21 @@ CREATE TABLE IF NOT EXISTS broadcast_recipient (
 );
 CREATE INDEX IF NOT EXISTS ix_broadcast_recipient_status  ON broadcast_recipient(broadcast_id, status);
 CREATE INDEX IF NOT EXISTS ix_broadcast_recipient_contact ON broadcast_recipient(contact_id, created_at DESC);
+
+-- (migration release-2.7/2026-12-29-broadcast-status-wait.sql; docs/plans/17-broadcasts.md)
+-- A Meta status (delivered, read, failed) can arrive before the send job has written Meta's message id on the recipient
+-- row. It waits here until the id is written. The in-flight index finds rows claimed for sending without Meta's id yet.
+CREATE TABLE IF NOT EXISTS broadcast_status_wait (
+    id           uuid         PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id    varchar(100) NOT NULL,
+    message_id   text         NOT NULL,                 -- Meta's wamid, not on any recipient row yet
+    status       text         NOT NULL CHECK (status IN ('delivered','read','failed')),
+    error_code   int,
+    error_title  text,
+    happened_at  timestamptz  NOT NULL,                 -- Meta's time for the status
+    created_at   timestamptz  NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ix_broadcast_status_wait_message ON broadcast_status_wait(message_id);
+CREATE INDEX IF NOT EXISTS ix_broadcast_status_wait_created ON broadcast_status_wait(created_at);
+CREATE INDEX IF NOT EXISTS ix_broadcast_recipient_in_flight ON broadcast_recipient(sent_at)
+    WHERE status = 'pending' AND message_id IS NULL;
