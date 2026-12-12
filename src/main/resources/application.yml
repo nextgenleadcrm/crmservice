@@ -12,8 +12,8 @@ spring:
   # Profile photos (UserPhotoController): the browser sends a cropped JPEG of about 100 KB; ms-core allows 5 MB
   servlet:
     multipart:
-      max-file-size: 6MB
-      max-request-size: 7MB
+      max-file-size: 11MB      # a flow step's PDF is at most 10 MB (plan 24); pictures 5 MB, checked by each upload
+      max-request-size: 12MB
     hikari:
       maximum-pool-size: 5
       minimum-idle: 1

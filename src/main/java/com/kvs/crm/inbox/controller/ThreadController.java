@@ -40,7 +40,9 @@ public class ThreadController {
             throw ApiException.notFound(); // not visible to this rep, so not revealed either
         }
         List<Map<String, Object>> messages = jdbc.queryForList(
-                "SELECT id, sender_type, sender_id, content_type, content_text, media_type, status, created_at "
+                // flow_media_id: the flow file a bot message carried (plan 24), read at /automation/flows/media/{id}
+                "SELECT id, sender_type, sender_id, content_type, content_text, media_type, status, created_at, "
+                        + "CASE WHEN media_url LIKE 'flow-media:%' THEN substr(media_url, 12) END AS flow_media_id "
                         + "FROM messages WHERE conversation_id = ? ORDER BY created_at, id", id);
         return ResponseEntity.ok(messages);
     }
