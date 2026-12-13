@@ -50,6 +50,7 @@ class DomainIT {
     @BeforeEach
     void rows() {
         removeRows();
+        jdbc.update("UPDATE common.tenant_domain SET is_primary = false WHERE tenant_id = ? AND is_primary", TENANT);
         jdbc.update("INSERT INTO common.tenant_domain (domain, tenant_id, is_primary, status) VALUES (?, ?, true, 'ACTIVE')", PRIMARY, TENANT);
         jdbc.update("INSERT INTO common.tenant_domain (domain, tenant_id, is_primary, status, removed_at) VALUES (?, ?, false, 'REMOVED', now())",
                 REMOVED, TENANT);
@@ -61,6 +62,7 @@ class DomainIT {
     @AfterEach
     void cleanUp() {
         removeRows();
+        jdbc.update("UPDATE common.tenant_domain SET is_primary = true WHERE tenant_id = ? AND domain = 'acme.localhost'", TENANT);
         jdbc.update("DELETE FROM common.platform_setting WHERE name = 'public_url'");
         directory.refresh();
     }
