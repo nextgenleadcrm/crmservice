@@ -4,7 +4,9 @@ import com.kvs.crm.auth.service.AuthService;
 import com.kvs.crm.auth.service.UserAdminService;
 import com.kvs.crm.auth.service.UserAdminService.NewUser;
 import com.kvs.crm.auth.service.UserDirectory.UserRef;
+import com.kvs.core.tenancy.TenantContext;
 import com.kvs.crm.web.CurrentUser;
+import com.kvs.crm.web.PublicUrls;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -14,6 +16,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.security.Principal;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -38,11 +41,13 @@ public class UserAdminController {
     private final UserAdminService users;
     private final AuthService auth;
     private final CurrentUser currentUser;
+    private final PublicUrls urls;
 
-    public UserAdminController(UserAdminService users, AuthService auth, CurrentUser currentUser) {
+    public UserAdminController(UserAdminService users, AuthService auth, CurrentUser currentUser, PublicUrls urls) {
         this.users = users;
         this.auth = auth;
         this.currentUser = currentUser;
+        this.urls = urls;
     }
 
     @PostMapping("/api/v1/users")
@@ -52,7 +57,12 @@ public class UserAdminController {
                 body.maxActiveLeads() == null ? 30 : body.maxActiveLeads(),
                 body.maxNewPerHour() == null ? 8 : body.maxNewPerHour(),
                 body.weight(), body.branchIds());
-        return ResponseEntity.status(201).body(Map.of("userId", added.userId(), "temporaryPassword", added.temporaryPassword()));
+        // The tenant's own sign-in address goes with the one-time password, so it can be given to the new person (plan 25)
+        Map<String, Object> answer = new LinkedHashMap<>();
+        answer.put("userId", added.userId());
+        answer.put("temporaryPassword", added.temporaryPassword());
+        answer.put("signInAddress", TenantContext.current().map(urls::appOrigin).orElse(null));
+        return ResponseEntity.status(201).body(answer);
     }
 
     @PostMapping("/api/v1/users/{userId}/reset-password")

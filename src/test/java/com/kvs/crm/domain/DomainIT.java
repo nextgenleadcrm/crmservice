@@ -1,6 +1,7 @@
 package com.kvs.crm.domain;
 
 import com.kvs.crm.auth.service.AuthService;
+import com.kvs.crm.auth.service.RecoveryCodeSender;
 import com.kvs.crm.routing.RoutingFixtures;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -8,12 +9,15 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
+
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -41,6 +45,7 @@ class DomainIT {
     @Autowired JdbcTemplate jdbc;
     @Autowired DomainDirectory directory;
     @Autowired AuthService auth;
+    @MockBean RecoveryCodeSender sender;
 
     @BeforeEach
     void rows() {
@@ -123,6 +128,52 @@ class DomainIT {
 
         assertThat(mvc.perform(post("/api/v1/auth/login").contentType("application/json").content(body).with(host("nowhere.example.test")))
                 .andReturn().getResponse().getStatus()).isEqualTo(403);
+    }
+
+    @Test
+    void recoveryOnAnotherHostSendsNoCodeAndOnItsOwnDomainDoes() throws Exception {
+        UUID manager = jdbc.queryForObject("SELECT id FROM common.users WHERE email = ?", UUID.class, "manager@acme.example.test");
+        jdbc.update("DELETE FROM common.password_recovery WHERE user_id = ?", manager);
+        String body = "{\"identifier\":\"manager@acme.example.test\"}";
+        String path = "/api/v1/auth/password-recovery/request";
+
+        // The same answer on a wrong or unknown host, and no code is made or sent
+        mvc.perform(post(path).contentType("application/json").content(body).with(host(PLATFORM))).andExpect(status().isAccepted());
+        mvc.perform(post(path).contentType("application/json").content(body).with(host("nowhere.example.test"))).andExpect(status().isAccepted());
+        assertThat(recoveryCodes(manager)).isZero();
+
+        mvc.perform(post(path).contentType("application/json").content(body).with(host(PRIMARY))).andExpect(status().isAccepted());
+        assertThat(recoveryCodes(manager)).isEqualTo(1);
+        jdbc.update("DELETE FROM common.password_recovery WHERE user_id = ?", manager);
+    }
+
+    private int recoveryCodes(UUID user) {
+        return jdbc.queryForObject("SELECT count(*) FROM common.password_recovery WHERE user_id = ?", Integer.class, user);
+    }
+
+    @Test
+    void settingsAndTheAddUserAnswerCarryTheTenantsSignInAddress() throws Exception {
+        String bearer = "Bearer " + auth.login("admin@test", "Password@123", PRIMARY).accessToken();
+
+        MvcResult overview = mvc.perform(get("/api/v1/channel/settings/whatsapp").header("Authorization", bearer).with(host(PRIMARY)))
+                .andReturn();
+        assertThat(overview.getResponse().getStatus()).isEqualTo(200);
+        assertThat(overview.getResponse().getContentAsString()).contains("\"signInAddress\":\"https://" + PRIMARY + "\"");
+
+        String newUser = "{\"name\":\"Domain Rep\",\"email\":\"new-domain-1@acme.example.test\",\"phone\":null,\"role\":\"REP\","
+                + "\"maxActiveLeads\":20,\"maxNewPerHour\":5,\"weight\":\"1.00\",\"branchIds\":null}";
+        try {
+            MvcResult added = mvc.perform(post("/api/v1/users").contentType("application/json").content(newUser)
+                    .header("Authorization", bearer).with(host(PRIMARY))).andReturn();
+            assertThat(added.getResponse().getStatus()).isEqualTo(201);
+            assertThat(added.getResponse().getContentAsString()).contains("\"signInAddress\":\"https://" + PRIMARY + "\"");
+        } finally {
+            String users = "(SELECT id FROM common.users WHERE email LIKE 'new-domain-%@acme.example.test')";
+            jdbc.update("DELETE FROM acmedata.user_audit WHERE target_id IN " + users + " OR actor_id IN " + users);
+            jdbc.update("DELETE FROM acmedata.user_branch WHERE user_id IN " + users);
+            jdbc.update("DELETE FROM acmedata.rep_profile WHERE user_id IN " + users);
+            jdbc.update("DELETE FROM common.users WHERE email LIKE 'new-domain-%@acme.example.test'");
+        }
     }
 
     @Test

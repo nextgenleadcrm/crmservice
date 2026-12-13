@@ -44,18 +44,20 @@ public class AuthController {
      * account matches.
      */
     @PostMapping("/password-recovery/request")
-    public ResponseEntity<Map<String, String>> requestRecoveryCode(@RequestBody(required = false) RecoveryRequest body) {
-        recovery.request(body == null ? null : body.identifier());
+    public ResponseEntity<Map<String, String>> requestRecoveryCode(@RequestBody(required = false) RecoveryRequest body,
+                                                                   HttpServletRequest request) {
+        recovery.request(body == null ? null : body.identifier(), request.getServerName());
         return ResponseEntity.accepted().body(Map.of("message", PasswordRecoveryService.REQUEST_ANSWER));
     }
 
     /** Public: the code and a new password. Ends the user's other sessions. */
     @PostMapping("/password-recovery/confirm")
-    public ResponseEntity<Void> confirmRecovery(@RequestBody(required = false) RecoveryConfirm body) {
+    public ResponseEntity<Void> confirmRecovery(@RequestBody(required = false) RecoveryConfirm body,
+                                                HttpServletRequest request) {
         if (body == null) {
             return ResponseEntity.badRequest().build();
         }
-        recovery.confirm(body.identifier(), body.otp(), body.newPassword());
+        recovery.confirm(body.identifier(), body.otp(), body.newPassword(), request.getServerName());
         return ResponseEntity.noContent().build();
     }
 
