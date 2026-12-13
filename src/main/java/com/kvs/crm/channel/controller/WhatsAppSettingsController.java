@@ -1,6 +1,8 @@
 package com.kvs.crm.channel.controller;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.kvs.core.tenancy.TenantContext;
+import com.kvs.crm.web.PublicUrls;
 import com.kvs.crm.auth.service.UserDirectory.UserRef;
 import com.kvs.crm.channel.service.MetaCallException;
 import com.kvs.crm.channel.service.BillingSummaryService;
@@ -58,8 +60,12 @@ public class WhatsAppSettingsController {
         }
     }
 
-    /** Everything the Settings page shows, in one call. webhookUrl is null until CRM_PUBLIC_URL is set. */
-    public record Overview(AppView app, NumberView number, String webhookUrl, Instant lastEventAt, String publicOrigin) {
+    /**
+     * Everything the Settings page shows, in one call. webhookUrl is null until CRM_PUBLIC_URL is set. signInAddress is the
+     * tenant's own address (plan 25, PublicUrls.appOrigin): where its people sign in.
+     */
+    public record Overview(AppView app, NumberView number, String webhookUrl, Instant lastEventAt, String publicOrigin,
+                           String signInAddress) {
     }
 
     private final WhatsAppAppSettingsService app;
@@ -68,12 +74,13 @@ public class WhatsAppSettingsController {
     private final CurrentUser currentUser;
     private final BillingSwitchService billing;
     private final BillingSummaryService billingSummaries;
+    private final PublicUrls urls;
 
     private final String contextPath;
 
     public WhatsAppSettingsController(WhatsAppAppSettingsService app, WhatsAppNumberService numbers,
                                       SettingsRateLimiter limiter, CurrentUser currentUser, BillingSwitchService billing,
-                                      BillingSummaryService billingSummaries,
+                                      BillingSummaryService billingSummaries, PublicUrls urls,
 
                                       @Value("${server.servlet.context-path:}") String contextPath) {
         this.app = app;
@@ -82,6 +89,7 @@ public class WhatsAppSettingsController {
         this.currentUser = currentUser;
         this.billing = billing;
         this.billingSummaries = billingSummaries;
+        this.urls = urls;
 
         this.contextPath = contextPath == null ? "" : contextPath;
     }
@@ -91,7 +99,8 @@ public class WhatsAppSettingsController {
         UserRef caller = currentUser.require(principal);
         AppView appView = app.view(caller);
         NumberView number = numbers.view(caller);
-        return new Overview(appView, number, webhookUrl(), numbers.lastEventAt(), app.publicOrigin());
+        String signIn = TenantContext.current().map(urls::appOrigin).orElse(null);
+        return new Overview(appView, number, webhookUrl(), numbers.lastEventAt(), app.publicOrigin(), signIn);
     }
 
     @GetMapping("/app")

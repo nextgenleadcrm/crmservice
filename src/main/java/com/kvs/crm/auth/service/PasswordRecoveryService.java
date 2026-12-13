@@ -2,6 +2,7 @@ package com.kvs.crm.auth.service;
 
 import com.kvs.core.tenancy.TenantContext;
 import com.kvs.crm.auth.service.AuthService.Recovery;
+import com.kvs.crm.domain.HostRules;
 import com.kvs.crm.web.ApiException;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
@@ -52,6 +53,7 @@ public class PasswordRecoveryService {
     private final AuthService auth;
     private final RecoveryCodeSender sender;
     private final Clock clock;
+    private final HostRules hostRules;
     private final PasswordEncoder encoder = new BCryptPasswordEncoder();
     /** Sends run here, so the answer does not wait for WhatsApp */
     private final ExecutorService sends = Executors.newFixedThreadPool(2, r -> {
@@ -60,11 +62,13 @@ public class PasswordRecoveryService {
         return t;
     });
 
-    public PasswordRecoveryService(JdbcTemplate jdbc, AuthService auth, RecoveryCodeSender sender, Clock clock) {
+    public PasswordRecoveryService(JdbcTemplate jdbc, AuthService auth, RecoveryCodeSender sender, Clock clock,
+                                   HostRules hostRules) {
         this.jdbc = jdbc;
         this.auth = auth;
         this.sender = sender;
         this.clock = clock;
+        this.hostRules = hostRules;
     }
 
     @PreDestroy
@@ -72,13 +76,19 @@ public class PasswordRecoveryService {
         sends.shutdown();
     }
 
-    /** A code for the account the name points to, sent on WhatsApp. Returns nothing, so every caller gets the same answer. */
-    public void request(String identifier) {
+    /**
+     * A code for the account the name points to, sent on WhatsApp. Returns nothing, so every caller gets the same answer.
+     * A request on another tenant's address (or an unknown one, in enforce mode) gets the same answer and no code.
+     */
+    public void request(String identifier, String host) {
         Optional<Recovery> found = auth.findForRecovery(identifier);
         if (found.isEmpty() || !found.get().active() || found.get().phone().isEmpty()) {
             return;
         }
         Recovery who = found.get();
+        if (refusedOn(host, who)) {
+            return;
+        }
         Instant now = clock.instant();
         Integer recent = jdbc.queryForObject(
                 "SELECT count(*) FROM common.password_recovery WHERE user_id = ? AND created_at > ?",
@@ -96,14 +106,23 @@ public class PasswordRecoveryService {
         sends.execute(() -> deliver(who, code));
     }
 
+    /** True when the request's host may not serve the account's tenant (plan 25, §8). A null host is not checked. */
+    private boolean refusedOn(String host, Recovery who) {
+        if (host == null) {
+            return false;
+        }
+        return hostRules.refuses(hostRules.check(host, who.tenantId()), host, who.tenantId());
+    }
+
     /**
      * Sets a new password with the code sent for the name. Every wrong answer counts as a try; the code works once.
      * @throws ApiException invalid_code (400), too_many_attempts (429), weak_password or same_password (400)
      */
-    public void confirm(String identifier, String code, String newPassword) {
+    public void confirm(String identifier, String code, String newPassword, String host) {
         UserAdminService.requirePassword(newPassword);
         Recovery who = auth.findForRecovery(identifier)
                 .filter(Recovery::active)
+                .filter(found -> !refusedOn(host, found))
                 .orElseThrow(PasswordRecoveryService::invalidCode);
         Instant now = clock.instant();
         List<Pending> pending = jdbc.query(

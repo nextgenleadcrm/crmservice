@@ -4,6 +4,7 @@ import com.kvs.crm.auth.service.AuthService;
 import com.kvs.crm.auth.service.PasswordRecoveryService;
 import com.kvs.crm.auth.service.UserDirectory.UserRef;
 import com.kvs.crm.web.CurrentUser;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -43,28 +44,30 @@ public class AuthController {
      * account matches.
      */
     @PostMapping("/password-recovery/request")
-    public ResponseEntity<Map<String, String>> requestRecoveryCode(@RequestBody(required = false) RecoveryRequest body) {
-        recovery.request(body == null ? null : body.identifier());
+    public ResponseEntity<Map<String, String>> requestRecoveryCode(@RequestBody(required = false) RecoveryRequest body,
+                                                                   HttpServletRequest request) {
+        recovery.request(body == null ? null : body.identifier(), request.getServerName());
         return ResponseEntity.accepted().body(Map.of("message", PasswordRecoveryService.REQUEST_ANSWER));
     }
 
     /** Public: the code and a new password. Ends the user's other sessions. */
     @PostMapping("/password-recovery/confirm")
-    public ResponseEntity<Void> confirmRecovery(@RequestBody(required = false) RecoveryConfirm body) {
+    public ResponseEntity<Void> confirmRecovery(@RequestBody(required = false) RecoveryConfirm body,
+                                                HttpServletRequest request) {
         if (body == null) {
             return ResponseEntity.badRequest().build();
         }
-        recovery.confirm(body.identifier(), body.otp(), body.newPassword());
+        recovery.confirm(body.identifier(), body.otp(), body.newPassword(), request.getServerName());
         return ResponseEntity.noContent().build();
     }
 
     /** Public: email and password in, a 30-minute token out */
     @PostMapping("/login")
-    public ResponseEntity<Object> login(@RequestBody LoginRequest body) {
+    public ResponseEntity<Object> login(@RequestBody LoginRequest body, HttpServletRequest request) {
         if (body == null || body.email() == null || body.password() == null) {
             return ResponseEntity.badRequest().body(Map.of("error", "email_and_password_required"));
         }
-        AuthService.Session session = auth.login(body.email(), body.password());
+        AuthService.Session session = auth.login(body.email(), body.password(), request.getServerName());
         return ResponseEntity.ok(Map.of(
                 "accessToken", session.accessToken(),
                 "expiresAt", session.expiresAt().toString(),

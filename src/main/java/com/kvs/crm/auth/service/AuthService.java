@@ -2,6 +2,7 @@ package com.kvs.crm.auth.service;
 
 import com.kvs.core.service.JwtTokenService;
 import com.kvs.crm.auth.service.UserDirectory.UserRef;
+import com.kvs.crm.domain.HostRules;
 import com.kvs.crm.web.ApiException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -55,15 +56,27 @@ public class AuthService {
     /** Matches a password against a hash that never matches, so an unknown email takes as long as a wrong password */
     private final String dummyHash = encoder.encode("not-a-real-password");
 
-    public AuthService(JdbcTemplate jdbc, JwtTokenService tokens, LoginLimiter limiter, Clock clock) {
+    private final HostRules hostRules;
+
+    public AuthService(JdbcTemplate jdbc, JwtTokenService tokens, LoginLimiter limiter, Clock clock, HostRules hostRules) {
         this.jdbc = jdbc;
         this.tokens = tokens;
         this.limiter = limiter;
         this.clock = clock;
+        this.hostRules = hostRules;
     }
 
-    /** Signs in with an email or a phone number (the sign-in name, sent as `email` for compatibility) and the password */
+    /** Signs in with no host rule (the host is unknown here, e.g. an internal call) */
     public Session login(String email, String password) {
+        return login(email, password, null);
+    }
+
+    /**
+     * Signs in with an email or a phone number (the sign-in name, sent as `email` for compatibility) and the password. {@code host}
+     * is the address the request came in on; a correct password on another tenant's address is refused (docs/plans/25-multi-domain.md,
+     * §5.4). The check comes after the password, so a wrong password gets the same answer on every address.
+     */
+    public Session login(String email, String password, String host) {
         String key = email == null ? "" : email.trim().toLowerCase();
         if (limiter.isLocked(key, clock.instant())) {
             throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "too_many_attempts", "Too many failed sign-ins. Try again in 15 minutes.");
@@ -83,6 +96,15 @@ public class AuthService {
         if (account.mustChange() && account.tempExpires() != null && !clock.instant().isBefore(account.tempExpires())) {
             throw new ApiException(HttpStatus.UNAUTHORIZED, "temporary_password_expired",
                     "This temporary password has expired. Ask your manager for a new one.");
+        }
+        if (host != null) {
+            HostRules.Check check = hostRules.check(host, account.tenantId());
+            if (hostRules.refuses(check, host, account.tenantId())) {
+                if (check.verdict() == HostRules.Verdict.WRONG_DOMAIN) {
+                    throw ApiException.forbidden("wrong_domain", "Sign in at " + check.address() + " to use this account.");
+                }
+                throw new ApiException(HttpStatus.FORBIDDEN, "unknown_host", "This address is not set up for Lead Desk.");
+            }
         }
         limiter.clear(key);
         jdbc.update("UPDATE common.users SET last_login_at = now() WHERE id = ?", account.id());

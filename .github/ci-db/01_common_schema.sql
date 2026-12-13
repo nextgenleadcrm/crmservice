@@ -98,6 +98,26 @@ CREATE TABLE IF NOT EXISTS common.tenants (
     CONSTRAINT tenants_status_check CHECK (status IN ('ACTIVE', 'SUSPENDED'))
 );
 
+-- Which tenant a web address belongs to (docs/plans/25-multi-domain.md). Read before the tenant is known: by Caddy's
+-- certificate check (/api/v1/auth/tls-allowed), by the sign-in page and by sign-in. One domain belongs to one tenant.
+-- Rows are made by database/ops/tenant-domain/tenant-domain.ps1 (phase 2 of plan 25), never by a release script (they are tenant data).
+CREATE TABLE IF NOT EXISTS common.tenant_domain (
+    domain      varchar(253) NOT NULL,
+    tenant_id   varchar(100) NOT NULL,
+    is_primary  boolean      NOT NULL DEFAULT false,   -- links are built from the tenant's primary domain
+    status      varchar(20)  NOT NULL DEFAULT 'ACTIVE',
+    created_at  timestamptz  NOT NULL DEFAULT now(),
+    removed_at  timestamptz,
+    note        text,
+    CONSTRAINT tenant_domain_pkey PRIMARY KEY (domain),
+    CONSTRAINT tenant_domain_tenant_fkey FOREIGN KEY (tenant_id) REFERENCES common.tenant_schemas(tenant_id) ON DELETE CASCADE,
+    CONSTRAINT tenant_domain_status_check CHECK (status IN ('ACTIVE', 'REMOVED')),
+    -- lower case, no trailing dot, no IP address, no wildcard
+    CONSTRAINT tenant_domain_name_check CHECK (domain ~ '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$')
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_tenant_domain_primary
+    ON common.tenant_domain (tenant_id) WHERE is_primary AND status = 'ACTIVE';
+
 -- Scheduled jobs run once across instances (ms-core JobLock). Copied from School ERP.
 CREATE TABLE IF NOT EXISTS common.scheduled_job_lock (
     job_name   character varying(100) NOT NULL,
