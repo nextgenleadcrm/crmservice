@@ -866,3 +866,13 @@ CREATE TABLE IF NOT EXISTS broadcast_upload_row (
         CHECK (reason IN ('NONE', 'NO_PHONE', 'NOT_A_PHONE', 'SHORTENED_BY_SPREADSHEET', 'REPEATED')),
     PRIMARY KEY (upload_id, row_no)
 );
+
+-- Phase 3 (plan 26): the consent source a contact was stamped with from an uploaded list, and one draft per upload.
+ALTER TABLE contacts ADD COLUMN IF NOT EXISTS consent_source text
+    CONSTRAINT contacts_consent_source_check CHECK (consent_source IS NULL OR char_length(consent_source) BETWEEN 1 AND 300);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_broadcast_upload_broadcast ON broadcast_upload(broadcast_id) WHERE broadcast_id IS NOT NULL;
+
+-- Phase 5 (plan 26): the file columns that fill a template's variables on a broadcast from an uploaded list, as
+-- {"2": 1} = {{2}} takes the upload's column index 1. NULL when no variable comes from the file.
+ALTER TABLE broadcast ADD COLUMN IF NOT EXISTS file_variables jsonb
+    CONSTRAINT broadcast_file_variables_check CHECK (file_variables IS NULL OR jsonb_typeof(file_variables) = 'object');
