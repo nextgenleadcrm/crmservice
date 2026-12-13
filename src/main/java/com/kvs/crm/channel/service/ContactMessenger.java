@@ -22,8 +22,11 @@ public class ContactMessenger {
     private final WhatsAppClient whatsapp;
     private final SendingNumber sendingNumber;
     private final TemplateService templates;
+    private final MediaUploads uploads;
 
-    public ContactMessenger(JdbcTemplate jdbc, WhatsAppClient whatsapp, SendingNumber sendingNumber, TemplateService templates) {
+    public ContactMessenger(JdbcTemplate jdbc, WhatsAppClient whatsapp, SendingNumber sendingNumber, TemplateService templates,
+                            MediaUploads uploads) {
+        this.uploads = uploads;
         this.jdbc = jdbc;
         this.whatsapp = whatsapp;
         this.sendingNumber = sendingNumber;
@@ -35,6 +38,28 @@ public class ContactMessenger {
         return whatsapp.sendText(target.phoneNumberId(), target.to(), body);
     }
 
+    /** A picture with an optional caption, from the number of the contact's conversation (uploaded to it once). Plan 24. */
+    public String sendImage(UUID contactId, MediaUploads.Media media, String caption) {
+        Target target = target(contactId);
+        String mediaId = uploads.mediaId("flow_image", target.phoneNumberId(), media);
+        return whatsapp.sendImage(target.phoneNumberId(), target.to(), mediaId, caption);
+    }
+
+    /** A flow's PDF (plan 24), uploaded to Meta once per number and reused, sent under its file name */
+    public String sendDocument(UUID contactId, MediaUploads.Media media, String caption) {
+        Target target = target(contactId);
+        String mediaId = uploads.mediaId("flow_document", target.phoneNumberId(), media);
+        return whatsapp.sendDocument(target.phoneNumberId(), target.to(), mediaId, media.fileName(), caption);
+    }
+
+    /** A link: a button that opens url, or (preview) the text with Meta's link preview. Plan 24. */
+    public String sendLink(UUID contactId, String body, String label, String url, boolean preview) {
+        Target target = target(contactId);
+        return preview
+                ? whatsapp.sendTextWithPreview(target.phoneNumberId(), target.to(), body)
+                : whatsapp.sendLinkButton(target.phoneNumberId(), target.to(), body, label, url);
+    }
+
     /** Asks the contact for permission to call them on WhatsApp, from the number of their conversation */
     public String sendCallPermissionRequest(UUID contactId, String body) {
         Target target = target(contactId);
@@ -42,8 +67,17 @@ public class ContactMessenger {
     }
 
     public String sendButtons(UUID contactId, String body, List<Map<String, String>> buttons) {
+        return sendButtons(contactId, body, buttons, null);
+    }
+
+    /** Reply buttons, with a picture above the question when picture is set (plan 24) */
+    public String sendButtons(UUID contactId, String body, List<Map<String, String>> buttons, MediaUploads.Media picture) {
         Target target = target(contactId);
-        return whatsapp.sendButtons(target.phoneNumberId(), target.to(), body, buttons);
+        if (picture == null) {
+            return whatsapp.sendButtons(target.phoneNumberId(), target.to(), body, buttons);
+        }
+        String header = uploads.mediaId("flow_image", target.phoneNumberId(), picture);
+        return whatsapp.sendButtons(target.phoneNumberId(), target.to(), body, buttons, header);
     }
 
     public String sendList(UUID contactId, String body, String buttonLabel, List<Map<String, String>> rows) {
@@ -64,10 +98,20 @@ public class ContactMessenger {
      * (template sends are counted by name: the pop-up's most used, the daily call-permission limit).
      */
     public void recordBotMessage(UUID conversationId, String contentType, String body, String metaMessageId, String templateName, Instant now) {
+        recordBotMessage(conversationId, contentType, body, metaMessageId, templateName, null, null, now);
+    }
+
+    /**
+     * Stores a message the bot or a flow sent with its file (plan 24): mediaUrl is "flow-media:<id>" for a flow step's picture
+     * or PDF (inbound files are "meta-media:<id>"), mediaType its content type. The conversation view shows the file.
+     */
+    public void recordBotMessage(UUID conversationId, String contentType, String body, String metaMessageId, String templateName,
+                                 String mediaUrl, String mediaType, Instant now) {
         String tenant = TenantContext.current().orElseThrow(() -> new IllegalStateException("No tenant in context"));
         Timestamp at = Timestamp.from(now);
-        jdbc.update("INSERT INTO messages (tenant_id, conversation_id, sender_type, content_type, content_text, message_id, status, created_at, template_name) "
-                + "VALUES (?, ?, 'bot', ?, ?, ?, 'sent', ?, ?)", tenant, conversationId, contentType, body, metaMessageId, at, templateName);
+        jdbc.update("INSERT INTO messages (tenant_id, conversation_id, sender_type, content_type, content_text, message_id, status, created_at, template_name, media_url, media_type) "
+                + "VALUES (?, ?, 'bot', ?, ?, ?, 'sent', ?, ?, ?, ?)", tenant, conversationId, contentType, body, metaMessageId, at, templateName,
+                mediaUrl, mediaType);
         jdbc.update("UPDATE conversations SET last_message_text = ?, last_message_at = ?, updated_at = ? WHERE id = ?",
                 body, at, at, conversationId);
     }
@@ -118,6 +162,31 @@ public class ContactMessenger {
         Target target = target(contactId);
         String metaId = whatsapp.sendTemplate(target.phoneNumberId(), target.to(), template.name(), template.language(), params);
         recordIfConversation(target, "template", shownText, metaId, template.name(), now);
+        return metaId;
+    }
+
+    /**
+     * Sends a broadcast template from the chosen number (plan 17) to the phone frozen on the recipient row, and stores
+     * what the customer reads in their most recent conversation, so a rep sees it in the thread. The conversation's last
+     * message and its place in the Inbox are left as they are: a broadcast is not a conversation turn, and hundreds of
+     * them must not jump to the top of the Inbox. Throws what WhatsAppClient throws; the caller sorts Meta's errors.
+     */
+    public String sendBroadcastTemplate(String phoneNumberId, String phoneE164, UUID contactId, String name, String language,
+                                        List<String> params, String shownText, Instant now) {
+        String to = phoneE164 == null ? "" : phoneE164.replaceAll("[^0-9]", "");
+        if (to.isEmpty()) {
+            throw new IllegalArgumentException("The recipient has no phone number");
+        }
+        String metaId = whatsapp.sendTemplate(phoneNumberId, to, name, language, params);
+        List<UUID> conversations = jdbc.queryForList(
+                "SELECT id FROM conversations WHERE contact_id = ? ORDER BY last_inbound_at DESC NULLS LAST, created_at DESC LIMIT 1",
+                UUID.class, contactId);
+        if (!conversations.isEmpty()) {
+            String tenant = TenantContext.current().orElseThrow(() -> new IllegalStateException("No tenant in context"));
+            jdbc.update("INSERT INTO messages (tenant_id, conversation_id, sender_type, content_type, content_text, template_name, "
+                    + "message_id, status, created_at) VALUES (?, ?, 'bot', 'template', ?, ?, ?, 'sent', ?)",
+                    tenant, conversations.get(0), shownText, name, metaId, Timestamp.from(now));
+        }
         return metaId;
     }
 

@@ -6,6 +6,7 @@ import com.kvs.core.config.security.JwtAuthenticationFilter;
 import com.kvs.crm.auth.service.SessionGuard;
 import com.kvs.crm.domain.HostRules;
 import com.kvs.crm.domain.HostTenantGuard;
+import jakarta.servlet.DispatcherType;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.boot.actuate.autoconfigure.security.servlet.EndpointRequest;
@@ -64,6 +65,10 @@ public class WebSecurityConfig {
                 .exceptionHandling(exceptions -> exceptions
                         .authenticationEntryPoint(jwtAuthenticationEntryPoint))
                 .authorizeHttpRequests(auth -> auth
+                        // Permit container ASYNC/ERROR dispatches (e.g. SseEmitter timeout/disconnect after response commit)
+                        // so Spring Security does not throw AccessDeniedException on an already-committed stream.
+                        .dispatcherTypeMatchers(DispatcherType.ASYNC, DispatcherType.ERROR)
+                        .permitAll()
                         .requestMatchers(EndpointRequest.to("health"))
                         .permitAll()
                         .requestMatchers("/api/v1/auth/login", "/api/v1/auth/password-recovery/*", "/api/v1/public/webhooks/**")

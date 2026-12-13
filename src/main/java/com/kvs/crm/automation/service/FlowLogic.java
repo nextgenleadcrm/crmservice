@@ -84,6 +84,39 @@ public final class FlowLogic {
     }
 
     /** Shortens a label to Meta's limit (20 for a button, 24 for a list row) */
+    /** The text of a link-preview message: the body, then the URL on its own line unless the body already holds it (plan 24) */
+    public static String withUrl(String body, String url) {
+        String b = body == null ? "" : body.strip();
+        if (url == null || url.isBlank() || b.contains(url)) {
+            return b;
+        }
+        return b.isEmpty() ? url : b + "\n" + url;
+    }
+
+    /** A link a send_link step may open: https, a host with a dot, no spaces, at most 2000 characters (plan 24) */
+    public static boolean linkOk(String url) {
+        if (url == null || url.length() > LINK_MAX || url.chars().anyMatch(Character::isWhitespace)) {
+            return false;
+        }
+        try {
+            java.net.URI u = new java.net.URI(url);
+            return "https".equalsIgnoreCase(u.getScheme()) && u.getHost() != null && u.getHost().contains(".");
+        } catch (java.net.URISyntaxException e) {
+            return false;
+        }
+    }
+
+    public static final int LINK_MAX = 2000;
+
+    /** The id a send_image step names, or null when it is not a uuid */
+    public static java.util.UUID uuidOrNull(String s) {
+        try {
+            return s == null || s.isBlank() ? null : java.util.UUID.fromString(s);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
     public static String truncate(String s, int max) {
         if (s == null) {
             return "";

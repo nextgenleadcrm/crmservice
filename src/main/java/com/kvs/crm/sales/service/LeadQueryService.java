@@ -2,6 +2,7 @@ package com.kvs.crm.sales.service;
 
 import com.kvs.crm.auth.service.LeadAccess;
 import com.kvs.crm.auth.service.UserDirectory.UserRef;
+import com.kvs.crm.campaign.service.BroadcastLinks;
 import com.kvs.crm.channel.service.SendingNumber;
 import com.kvs.crm.web.ApiException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -49,11 +50,13 @@ public class LeadQueryService {
     private final JdbcTemplate jdbc;
     private final LeadAccess access;
     private final SendingNumber sendingNumber;
+    private final BroadcastLinks broadcastLinks;
 
-    public LeadQueryService(JdbcTemplate jdbc, LeadAccess access, SendingNumber sendingNumber) {
+    public LeadQueryService(JdbcTemplate jdbc, LeadAccess access, SendingNumber sendingNumber, BroadcastLinks broadcastLinks) {
         this.jdbc = jdbc;
         this.access = access;
         this.sendingNumber = sendingNumber;
+        this.broadcastLinks = broadcastLinks;
     }
 
     public record Page(List<Map<String, Object>> items, int page, int size) {
@@ -148,6 +151,12 @@ public class LeadQueryService {
         // WhatsApp voice calls (plan 11), shown as lines in the conversation
         lead.put("calls", jdbc.queryForList("SELECT w.id, w.direction, w.status, w.created_at, w.duration_sec, u.name AS answered_by_name "
                 + "FROM whatsapp_call w LEFT JOIN common.users u ON u.id = w.answered_by WHERE w.deal_id = ? ORDER BY w.created_at", dealId));
+        // "From broadcast: <name>" when a broadcast reply opened it, and whether the customer opted out of broadcasts (plan 17)
+        lead.put("broadcast", broadcastLinks.forLead(dealId));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> contact = (Map<String, Object>) lead.get("contact");
+        List<Timestamp> optedOut = jdbc.queryForList("SELECT opted_out_at FROM contacts WHERE id = ?", Timestamp.class, contact.get("id"));
+        contact.put("optedOutAt", optedOut.isEmpty() || optedOut.get(0) == null ? null : optedOut.get(0).toInstant());
         return lead;
     }
 

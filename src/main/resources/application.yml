@@ -16,8 +16,11 @@ spring:
   # Profile photos (UserPhotoController): the browser sends a cropped JPEG of about 100 KB; ms-core allows 5 MB
   servlet:
     multipart:
-      max-file-size: 6MB
-      max-request-size: 7MB
+      max-file-size: 11MB      # a flow step's PDF is at most 10 MB (plan 24); pictures 5 MB, checked by each upload
+      max-request-size: 12MB
+    hikari:
+      maximum-pool-size: 5
+      minimum-idle: 1
   flyway:
     enabled: false
   jpa:
@@ -103,6 +106,15 @@ crm:
     # Tokens are saved per number in Settings. The base URL changes only in tests (a fake Meta server).
     graph-version: ${WA_GRAPH_VERSION:v25.0}
     base-url: https://graph.facebook.com
+  broadcast:
+    # WhatsApp broadcasts (docs/plans/17-broadcasts.md). The tick starts due broadcasts and marks finished ones sent.
+    scheduler-enabled: true
+    # Most recipients per broadcast while the number is new (decision 6); raise it as Meta's messaging tier grows
+    max-recipients: ${BROADCAST_MAX_RECIPIENTS:250}
+    # Messages a second from one number (Meta allows 80)
+    per-second: 20
+    # First wait when Meta says "too fast"; it doubles, triples ... on each try of the same message
+    throttle-wait-ms: 2000
   booking:
     # Doctor appointments (docs/plans/08-appointment-booking.md). Reminders stay off until Meta approves the templates.
     reminders-enabled: ${BOOKING_REMINDERS_ENABLED:false}

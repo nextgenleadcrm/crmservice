@@ -528,4 +528,26 @@ class FlowEngineIT {
         assertThat(jdbc.queryForObject("SELECT quantity FROM " + SCHEMA + ".deals WHERE id = ?", Integer.class, deal)).isNull();
         assertThat(runStatuses()).containsExactlyInAnyOrder("Hand-over test flow:COMPLETED", "Sale test flow:ROUTED");
     }
+
+    @Test
+    void aLinkIsSentAsAButtonOrWithAPreviewAndTheFlowGoesOn() {
+        when(whatsapp.sendLinkButton(anyString(), anyString(), anyString(), anyString(), anyString())).thenReturn("wamid.U1");
+        when(whatsapp.sendTextWithPreview(anyString(), anyString(), anyString())).thenReturn("wamid.U2");
+        UUID flow = jdbc.queryForObject("INSERT INTO " + SCHEMA + ".flow (tenant_id, name, status, trigger_type, entry_node_key, fallback_policy) "
+                + "VALUES (?, 'Link flow', 'ACTIVE', 'NEW_LEAD', 'start', CAST(? AS jsonb)) RETURNING id", UUID.class, TENANT,
+                "{\"onUnknownReply\":\"ROUTE\",\"maxReprompts\":0,\"timeoutMinutes\":2,\"onExhaust\":\"ROUTE\"}");
+        node(flow, "start", "start", "{\"next\":\"map\"}");
+        node(flow, "map", "send_link", "{\"text\":\"Hi {{contact.firstName}}, find us here\",\"button_label\":\"Open map\","
+                + "\"url\":\"https://maps.example.com/clinic\",\"next\":\"video\"}");
+        node(flow, "video", "send_link", "{\"text\":\"Watch our tour\",\"style\":\"preview\",\"url\":\"https://video.example.com/tour\",\"next\":\"to_rep\"}");
+        node(flow, "to_rep", "route", "{}");
+        jdbc.update("UPDATE " + SCHEMA + ".contacts SET name = 'Asha Verma' WHERE id = ?", contact);
+
+        TenantContext.runAs(TENANT, () -> flows.startNewLead(contact, deal, conversation, NOW));
+
+        verify(whatsapp).sendLinkButton(anyString(), anyString(), eq("Hi Asha, find us here"), eq("Open map"), eq("https://maps.example.com/clinic"));
+        verify(whatsapp).sendTextWithPreview(anyString(), anyString(), eq("Watch our tour\nhttps://video.example.com/tour"));
+        assertThat(status()).isEqualTo("ROUTED");
+        assertThat(owner()).isNotNull();
+    }
 }

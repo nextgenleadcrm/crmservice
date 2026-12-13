@@ -25,8 +25,6 @@ public class TemplateImages {
 
     /** Meta's limit for a header picture */
     public static final int MAX_BYTES = 5 * 1024 * 1024;
-    /** Meta keeps uploaded media for 30 days; an id older than this is uploaded again */
-    static final Duration MEDIA_REUSE = Duration.ofDays(25);
 
     public record Image(String contentType, String fileName, byte[] bytes, String sha256) {
     }
@@ -35,16 +33,18 @@ public class TemplateImages {
     private final MetaGraph graph;
     private final ChannelSettings settings;
     private final Clock clock;
+    private final MediaUploads uploads;
 
-    public TemplateImages(JdbcTemplate jdbc, MetaGraph graph, ChannelSettings settings, Clock clock) {
+    public TemplateImages(JdbcTemplate jdbc, MetaGraph graph, ChannelSettings settings, Clock clock, MediaUploads uploads) {
         this.jdbc = jdbc;
         this.graph = graph;
         this.settings = settings;
         this.clock = clock;
+        this.uploads = uploads;
     }
 
     /** JPG or PNG by the file's first bytes (not its name), or null */
-    static String sniff(byte[] b) {
+    public static String sniff(byte[] b) {
         if (b == null || b.length < 8) {
             return null;
         }
@@ -119,23 +119,14 @@ public class TemplateImages {
             throw ApiException.conflict("image_missing",
                     "The template " + name + " has a picture header. Add its picture in Settings → WhatsApp → Templates.");
         }
-        Instant now = clock.instant();
-        List<String> cached = jdbc.queryForList("SELECT media_id FROM whatsapp_media_upload WHERE phone_number_id = ? AND sha256 = ? "
-                + "AND uploaded_at > ?", String.class, phoneNumberId, sha, Timestamp.from(now.minus(MEDIA_REUSE)));
-        if (!cached.isEmpty()) {
-            return cached.get(0);
-        }
-        Image image = get((UUID) rows.get(0).get("id")).orElseThrow();
-        String mediaId = graph.uploadMedia("template_image", settings.accessToken(phoneNumberId), phoneNumberId, image.fileName(),
-                image.contentType(), image.bytes());
-        jdbc.update("INSERT INTO whatsapp_media_upload (phone_number_id, sha256, media_id, uploaded_at) VALUES (?, ?, ?, ?) "
-                        + "ON CONFLICT (phone_number_id, sha256) DO UPDATE SET media_id = EXCLUDED.media_id, uploaded_at = EXCLUDED.uploaded_at",
-                phoneNumberId, sha, mediaId, Timestamp.from(now));
-        return mediaId;
+        UUID templateId = (UUID) rows.get(0).get("id");
+        Image image = get(templateId).orElseThrow();
+        return uploads.mediaId("template_image", phoneNumberId,
+                new MediaUploads.Media(sha, image.fileName(), image.contentType(), image::bytes));
     }
 
     /** The file name as Meta will see it: no path, safe characters, the right extension, at most 100 characters */
-    static String cleanName(String fileName, String type) {
+    public static String cleanName(String fileName, String type) {
         String base = fileName == null ? "" : fileName.replaceAll(".*[/\\\\]", "").replaceAll("\\.[A-Za-z0-9]+$", "");
         base = base.replaceAll("[^A-Za-z0-9_-]+", "-").replaceAll("^-+|-+$", "");
         if (base.isBlank()) {
@@ -144,10 +135,10 @@ public class TemplateImages {
         if (base.length() > 90) {
             base = base.substring(0, 90);
         }
-        return base + ("image/png".equals(type) ? ".png" : ".jpg");
+        return base + ("image/png".equals(type) ? ".png" : "application/pdf".equals(type) ? ".pdf" : ".jpg");
     }
 
-    static String sha256(byte[] bytes) {
+    public static String sha256(byte[] bytes) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
         } catch (java.security.NoSuchAlgorithmException e) {

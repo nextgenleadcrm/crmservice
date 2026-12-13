@@ -1,5 +1,6 @@
 package com.kvs.crm.automation.controller;
 
+import com.kvs.crm.automation.service.FlowMedia;
 import com.kvs.crm.automation.service.FlowService;
 import com.kvs.crm.automation.service.FlowService.CreateBody;
 import com.kvs.crm.automation.service.FlowService.FlowBody;
@@ -28,10 +29,36 @@ public class FlowController {
 
     private final FlowService service;
     private final CurrentUser currentUser;
+    private final FlowMedia media;
 
-    public FlowController(FlowService service, CurrentUser currentUser) {
+    public FlowController(FlowService service, CurrentUser currentUser, FlowMedia media) {
         this.service = service;
         this.currentUser = currentUser;
+        this.media = media;
+    }
+
+    /**
+     * A file for a flow step, as multipart "file" (plan 24): kind "image" (a JPG or PNG of up to 5 MB, for Send a picture or
+     * above Ask with buttons) or "document" (a PDF of up to 10 MB, for Send a document). Admins.
+     */
+    @PostMapping(value = "/media", consumes = org.springframework.http.MediaType.MULTIPART_FORM_DATA_VALUE)
+    public FlowMedia.Info uploadMedia(@RequestParam("file") org.springframework.web.multipart.MultipartFile file,
+                                      @RequestParam(value = "kind", defaultValue = "image") String kind,
+                                      Principal principal) throws java.io.IOException {
+        FlowMedia.Kind k = "document".equals(kind) ? FlowMedia.Kind.DOCUMENT : FlowMedia.Kind.IMAGE;
+        return media.upload(currentUser.require(principal), k, file.getOriginalFilename(), file.getBytes());
+    }
+
+    /** The file itself, for the editor's preview (read with the bearer token). Every role reads flows. */
+    @GetMapping("/media/{mediaId}")
+    public org.springframework.http.ResponseEntity<byte[]> mediaFile(@PathVariable UUID mediaId, Principal principal) {
+        currentUser.require(principal);
+        FlowMedia.Item item = media.get(mediaId).orElseThrow(com.kvs.crm.web.ApiException::notFound);
+        return org.springframework.http.ResponseEntity.ok()
+                .contentType(org.springframework.http.MediaType.parseMediaType(item.contentType()))
+                .header("Cache-Control", "private, max-age=3600")
+                .header("Content-Disposition", "inline; filename=\"" + item.fileName() + "\"")
+                .body(media.bytes(mediaId).orElseThrow(com.kvs.crm.web.ApiException::notFound));
     }
 
     @GetMapping

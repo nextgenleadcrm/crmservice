@@ -2,6 +2,7 @@ package com.kvs.crm.contact.service;
 
 import com.kvs.crm.auth.service.LeadAccess;
 import com.kvs.crm.auth.service.UserDirectory.UserRef;
+import com.kvs.crm.campaign.service.BroadcastLinks;
 import com.kvs.crm.web.ApiException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -31,8 +32,10 @@ public class ContactQueryService {
 
     private final JdbcTemplate jdbc;
     private final LeadAccess access;
+    private final BroadcastLinks broadcastLinks;
 
-    public ContactQueryService(JdbcTemplate jdbc, LeadAccess access) {
+    public ContactQueryService(JdbcTemplate jdbc, LeadAccess access, BroadcastLinks broadcastLinks) {
+        this.broadcastLinks = broadcastLinks;
         this.jdbc = jdbc;
         this.access = access;
     }
@@ -103,7 +106,7 @@ public class ContactQueryService {
         Object me = caller.id().toString();
 
         List<Map<String, Object>> rows = jdbc.query(
-                "SELECT id, name, phone, city, language, email, consent_at, created_at FROM contacts WHERE id = ?",
+                "SELECT id, name, phone, city, language, email, consent_at, opted_out_at, created_at FROM contacts WHERE id = ?",
                 (rs, i) -> {
                     Map<String, Object> m = new LinkedHashMap<>();
                     m.put("id", rs.getObject("id", UUID.class));
@@ -113,6 +116,7 @@ public class ContactQueryService {
                     m.put("language", rs.getString("language"));
                     m.put("email", rs.getString("email"));
                     m.put("consentAt", instant(rs, "consent_at"));
+                    m.put("optedOutAt", instant(rs, "opted_out_at"));
                     m.put("createdAt", instant(rs, "created_at"));
                     return m;
                 }, contactId);
@@ -195,6 +199,8 @@ public class ContactQueryService {
                     m.put("answeredByName", rs.getString("answered_by_name"));
                     return m;
                 }, all ? new Object[]{contactId} : new Object[]{contactId, me}));
+        // The last 5 broadcasts, for Recent activity (plan 17); managers see every broadcast, as on the Broadcasts page
+        contact.put("broadcasts", broadcastLinks.recentForContact(contactId, 5));
         return contact;
     }
 
