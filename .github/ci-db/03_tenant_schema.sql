@@ -153,6 +153,8 @@ CREATE TABLE messages (
     created_at            timestamptz  NOT NULL DEFAULT now()
 );
 CREATE INDEX ix_messages_conversation ON messages(conversation_id, created_at);
+-- The sent messages that carried a flow file (plan 24): the clean-up keeps a file a conversation still shows
+CREATE INDEX IF NOT EXISTS ix_messages_flow_media ON messages (media_url) WHERE media_url LIKE 'flow-media:%';
 
 -- ===== sales: the Leads pipeline (wacrm names) =====
 CREATE TABLE pipelines (
@@ -360,13 +362,31 @@ CREATE TABLE IF NOT EXISTS flow_node (
     id          uuid  PRIMARY KEY DEFAULT gen_random_uuid(),
     flow_id     uuid  NOT NULL REFERENCES flow(id) ON DELETE CASCADE,
     node_key    text  NOT NULL CHECK (node_key ~ '^[a-z0-9_]{1,40}$'),
-    node_type   text  NOT NULL CHECK (node_type IN ('start', 'send_message', 'send_buttons', 'send_list', 'collect_input', 'condition',
+    node_type   text  NOT NULL CHECK (node_type IN ('start', 'send_message', 'send_link', 'send_image', 'send_document', 'send_buttons', 'send_list', 'collect_input', 'condition',
                                                    'set_field', 'book_appointment', 'ask_call_permission', 'wait_call_permission',
                                                    'send_template', 'start_flow', 'route', 'end')),
     config      jsonb NOT NULL DEFAULT '{}',
     position_x  int   NOT NULL DEFAULT 0,   -- for the canvas (plan 16, Phase 4)
     position_y  int   NOT NULL DEFAULT 0,
     UNIQUE (flow_id, node_key)
+);
+
+-- (migration release-2.9/2027-01-02-flow-send-image.sql)
+-- The files of flow steps (plan 24): the picture of a send_image step or above an Ask with buttons step (a JPG or PNG of up to
+-- 5 MB), or the PDF of a send_document step (up to 10 MB). A step names its file by id in its config (image_id or
+-- document_id), so a duplicated flow shares it. Meta's media id per sending number is kept in whatsapp_media_upload (by
+-- sha256). A file no step names is removed a day after its upload (FlowMedia.cleanUp, on each save).
+CREATE TABLE IF NOT EXISTS flow_media (
+    id            uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
+    content_type  text        NOT NULL,
+    file_name     text        NOT NULL CHECK (char_length(file_name) <= 200),
+    bytes         bytea       NOT NULL,
+    sha256        text        NOT NULL,
+    uploaded_by   uuid        REFERENCES common.users(id),
+    uploaded_at   timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT flow_media_content_type_check CHECK (content_type IN ('image/jpeg', 'image/png', 'application/pdf')),
+    CONSTRAINT flow_media_bytes_check
+        CHECK (octet_length(bytes) BETWEEN 1 AND CASE WHEN content_type = 'application/pdf' THEN 10485760 ELSE 5242880 END)
 );
 
 -- One customer going through a flow. At most one ACTIVE run per contact.
@@ -542,11 +562,12 @@ CREATE TABLE channel_secret (
     PRIMARY KEY (provider, name)
 );
 
--- ===== tenant settings that are not secrets: the WhatsApp Billing tab's two switches (docs/plans/18-second-tenant.md, B2) =====
+-- ===== tenant settings that are not secrets: the WhatsApp Billing tab's two switches (docs/plans/18-second-tenant.md, B2)
+-- and whether leads can be Buy leads (lead_buy_enabled, docs/plans/22-buy-switch.md; no row = on) =====
 -- Each tenant chooses its own, so they sit in its schema. The service's public address is not here: it is one value for the
 -- whole platform, in common.platform_setting.
 CREATE TABLE tenant_setting (
-    name        text        PRIMARY KEY CHECK (name IN ('billing_template_outside_window', 'billing_spend_alert')),
+    name        text        PRIMARY KEY CHECK (name IN ('billing_template_outside_window', 'billing_spend_alert', 'lead_buy_enabled', 'brand_logo_key')),
     value       text        NOT NULL,
     updated_by  uuid        NOT NULL,
     updated_at  timestamptz NOT NULL DEFAULT now()
@@ -686,7 +707,7 @@ CREATE TABLE IF NOT EXISTS whatsapp_template (
     meta_id          text,
     name             text         NOT NULL CHECK (name ~ '^[a-z0-9_]+$' AND char_length(name) <= 512),
     language         text         NOT NULL DEFAULT 'en' CHECK (language IN ('en', 'hi')),
-    category         text         NOT NULL DEFAULT 'UTILITY' CHECK (category IN ('UTILITY','MARKETING')),
+    category         text         NOT NULL DEFAULT 'UTILITY' CHECK (category IN ('UTILITY','MARKETING','AUTHENTICATION')),
     header_text      text         CHECK (char_length(header_text) <= 60),
     body             text         NOT NULL CHECK (char_length(body) BETWEEN 1 AND 1024),
     footer_text      text         CHECK (char_length(footer_text) <= 60),
@@ -711,6 +732,9 @@ ALTER TABLE whatsapp_template ADD COLUMN IF NOT EXISTS call_permission boolean N
 -- whatsapp_template_image. Meta's own sample of the picture (its upload handle) is only needed at submit.
 ALTER TABLE whatsapp_template ADD COLUMN IF NOT EXISTS header_format text NOT NULL DEFAULT 'TEXT'
     CHECK (header_format IN ('TEXT', 'IMAGE'));
+-- An Authentication template's extras (plan 14): securityNote, expiryMinutes, otpType (COPY_CODE or ONE_TAP), buttonText,
+-- packageName and signatureHash (ONE_TAP). NULL for Utility and Marketing. Existing databases get it from this line.
+ALTER TABLE whatsapp_template ADD COLUMN IF NOT EXISTS auth_options jsonb;
 -- The picture of an IMAGE header, one per template (JPG or PNG, at most 5 MB)
 CREATE TABLE IF NOT EXISTS whatsapp_template_image (
     template_id   uuid        PRIMARY KEY REFERENCES whatsapp_template(id) ON DELETE CASCADE,

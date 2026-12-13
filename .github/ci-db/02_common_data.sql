@@ -1,7 +1,7 @@
 -- =====================================================================================================
 -- CRM (wacrm) - shared rows: one tenant's row in the registry. Re-running it is harmless (ON CONFLICT DO NOTHING).
 --
--- Run once per tenant, by deploy-crm-db.ps1 or database/ops/onboard-tenant.ps1, which replace:
+-- Run once per tenant, by deploy-crm-db.ps1 or database/ops/onboard-tenant/onboard-tenant.ps1, which replace:
 --   __TENANT_ID__      the tenant uuid
 --   __TENANT_SCHEMA__  its schema name, e.g. acmedata (it must be the schema 03_tenant_schema.sql creates)
 --   __TENANT_NAME__    its display name, shown on the sign-in page (single quotes already doubled by the script)
