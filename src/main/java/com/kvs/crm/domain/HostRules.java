@@ -79,7 +79,8 @@ public class HostRules {
         if (owner.get().equals(tenantId)) {
             return new Check(Verdict.OK, null);
         }
-        return new Check(Verdict.WRONG_DOMAIN, urls.appOrigin(owner.get()));
+        // The address is the account's own tenant's, not the owner of this host's: another tenant's name must not be shown
+        return new Check(Verdict.WRONG_DOMAIN, urls.appOrigin(tenantId));
     }
 
     /** Logs a mismatch, and returns true when the request must be refused (mode enforce). */
