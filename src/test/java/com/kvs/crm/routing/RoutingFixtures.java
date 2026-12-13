@@ -39,6 +39,7 @@ public final class RoutingFixtures {
         jdbc.execute("DELETE FROM " + SCHEMA + ".appointment");
         jdbc.execute("DELETE FROM " + SCHEMA + ".broadcast_status_wait");
         jdbc.execute("DELETE FROM " + SCHEMA + ".broadcast_recipient");
+        jdbc.execute("DELETE FROM " + SCHEMA + ".broadcast_upload");
         jdbc.execute("DELETE FROM " + SCHEMA + ".broadcast");
         jdbc.execute("DELETE FROM " + SCHEMA + ".messages");
         jdbc.execute("DELETE FROM " + SCHEMA + ".assignment");

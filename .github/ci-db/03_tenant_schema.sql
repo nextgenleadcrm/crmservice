@@ -821,3 +821,48 @@ CREATE INDEX IF NOT EXISTS ix_broadcast_status_wait_message ON broadcast_status_
 CREATE INDEX IF NOT EXISTS ix_broadcast_status_wait_created ON broadcast_status_wait(created_at);
 CREATE INDEX IF NOT EXISTS ix_broadcast_recipient_in_flight ON broadcast_recipient(sent_at)
     WHERE status = 'pending' AND message_id IS NULL;
+
+-- (migration release-2.11/2026-12-13-broadcast-upload.sql; docs/plans/26-broadcast-upload.md, phase 2)
+-- A broadcast's audience is its filters (the default) or a list the admin uploaded.
+ALTER TABLE broadcast ADD COLUMN IF NOT EXISTS audience_kind text NOT NULL DEFAULT 'filters'
+    CONSTRAINT broadcast_audience_kind_check CHECK (audience_kind IN ('filters', 'upload'));
+
+-- An uploaded file, kept as its rows only (the bytes are not stored). Unattached uploads are purged after 24 hours.
+CREATE TABLE IF NOT EXISTS broadcast_upload (
+    id                   uuid         PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id            varchar(100) NOT NULL,
+    broadcast_id         uuid         REFERENCES broadcast(id) ON DELETE CASCADE,   -- NULL until a draft takes it
+    file_name            text         NOT NULL CHECK (char_length(file_name) BETWEEN 1 AND 200),
+    sheet_name           text,
+    columns              jsonb        NOT NULL,            -- [{"key": "0", "header": "Name"}, ...] as read
+    has_header           boolean      NOT NULL,
+    phone_column         int          CHECK (phone_column >= 0),   -- zero-based index into columns; NULL when none was found
+    name_column          int          CHECK (name_column >= 0),
+    branch_id            uuid         NOT NULL REFERENCES branch(id),  -- where new contacts and their conversations go
+    consent_confirmed_by uuid         REFERENCES common.users(id),     -- who ticked "These people agreed"
+    consent_confirmed_at timestamptz,
+    consent_source       text         CHECK (char_length(consent_source) BETWEEN 1 AND 300),  -- what they wrote: "Camp form, 8 Dec"
+    row_count            int          NOT NULL CHECK (row_count >= 0),
+    uploaded_by          uuid         NOT NULL REFERENCES common.users(id),
+    created_at           timestamptz  NOT NULL DEFAULT now(),
+    CONSTRAINT broadcast_upload_consent_check CHECK (
+        (consent_confirmed_at IS NULL) = (consent_confirmed_by IS NULL)
+        AND (consent_confirmed_at IS NULL OR consent_source IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS ix_broadcast_upload_broadcast ON broadcast_upload(broadcast_id);
+CREATE INDEX IF NOT EXISTS ix_broadcast_upload_unattached ON broadcast_upload(created_at) WHERE broadcast_id IS NULL;
+
+-- One row per data row of the file. The file-level state only (ready, invalid, duplicate): whether a number is opted out,
+-- known or recently sent is read from contacts on each use, so it is never stale. cells holds every column as text.
+CREATE TABLE IF NOT EXISTS broadcast_upload_row (
+    upload_id   uuid    NOT NULL REFERENCES broadcast_upload(id) ON DELETE CASCADE,
+    row_no      int     NOT NULL,                        -- the row in the file, for "row 14: not a phone number"
+    raw_phone   text    NOT NULL DEFAULT '',
+    phone       text,                                    -- E.164 when usable
+    name        text    NOT NULL DEFAULT '',
+    cells       jsonb   NOT NULL DEFAULT '[]',
+    state       text    NOT NULL CHECK (state IN ('READY', 'INVALID', 'DUPLICATE')),
+    reason      text    NOT NULL DEFAULT 'NONE'
+        CHECK (reason IN ('NONE', 'NO_PHONE', 'NOT_A_PHONE', 'SHORTENED_BY_SPREADSHEET', 'REPEATED')),
+    PRIMARY KEY (upload_id, row_no)
+);
