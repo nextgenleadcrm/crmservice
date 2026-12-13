@@ -567,7 +567,7 @@ CREATE TABLE channel_secret (
 -- Each tenant chooses its own, so they sit in its schema. The service's public address is not here: it is one value for the
 -- whole platform, in common.platform_setting.
 CREATE TABLE tenant_setting (
-    name        text        PRIMARY KEY CHECK (name IN ('billing_template_outside_window', 'billing_spend_alert', 'lead_buy_enabled')),
+    name        text        PRIMARY KEY CHECK (name IN ('billing_template_outside_window', 'billing_spend_alert', 'lead_buy_enabled', 'brand_logo_key')),
     value       text        NOT NULL,
     updated_by  uuid        NOT NULL,
     updated_at  timestamptz NOT NULL DEFAULT now()

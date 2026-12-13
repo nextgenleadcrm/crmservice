@@ -13,20 +13,22 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 public class DomainController {
 
-    /** The sign-in page's branding. {@code logo} is null until phase 3 of plan 25. */
+    /** The sign-in page's branding. {@code logo} is the logo's address, or null when the tenant has none. */
     public record Branding(String name, String logo, boolean platform) {
     }
 
     private final DomainDirectory domains;
     private final HostRules rules;
     private final BrandingService branding;
+    private final BrandLogoService logos;
     private final String internalHost;
 
-    public DomainController(DomainDirectory domains, HostRules rules, BrandingService branding,
+    public DomainController(DomainDirectory domains, HostRules rules, BrandingService branding, BrandLogoService logos,
                             @Value("${crm.domains.internal-host:crmservice:8100}") String internalHost) {
         this.domains = domains;
         this.rules = rules;
         this.branding = branding;
+        this.logos = logos;
         this.internalHost = internalHost.trim().toLowerCase();
     }
 
@@ -55,7 +57,14 @@ public class DomainController {
             return ResponseEntity.ok(new Branding(BrandingService.PRODUCT, null, true));
         }
         return domains.tenantFor(name)
-                .map(tenant -> ResponseEntity.ok(new Branding(branding.tenantName(tenant), null, false)))
+                .map(tenant -> ResponseEntity.ok(new Branding(branding.tenantName(tenant), logoAddress(tenant), false)))
                 .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    /** The address of the tenant's logo, with a version so a replaced logo is not served from the browser's cache */
+    private String logoAddress(String tenantId) {
+        return logos.version(tenantId)
+                .map(version -> "/crmservice/api/v1/auth/branding/logo?v=" + version)
+                .orElse(null);
     }
 }

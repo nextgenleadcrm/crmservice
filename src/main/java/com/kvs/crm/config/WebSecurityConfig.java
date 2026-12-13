@@ -70,6 +70,7 @@ public class WebSecurityConfig {
                         .permitAll()
                         // Sign-in branding and Caddy's certificate check: public, and answered by DomainController
                         .requestMatchers(AntPathRequestMatcher.antMatcher("/api/v1/auth/branding"),
+                                AntPathRequestMatcher.antMatcher("/api/v1/auth/branding/logo"),
                                 AntPathRequestMatcher.antMatcher("/api/v1/auth/tls-allowed"))
                         .permitAll()
                         .anyRequest().authenticated())

@@ -103,6 +103,7 @@ class TwoTenantIsolationIT {
     @Autowired BusinessHours hours;
     @Autowired JdbcTemplate jdbc;
     @Autowired ExotelSettingsService exotelSettings;
+    @Autowired com.kvs.crm.domain.BrandLogoService logos;
     @Autowired ExotelGuard exotelGuard;
     @Autowired WhatsAppNumberService numbers;
     @Autowired TenantJobs tenantJobs;
@@ -488,6 +489,29 @@ class TwoTenantIsolationIT {
         String connectUrl = TenantContext.callAs(tenant, () -> exotelSettings.rotateSecret(admin)).connectUrl();
         settings.invalidate();
         return connectUrl.substring(connectUrl.indexOf("?k=") + 3);
+    }
+
+    /** The sign-in logo is stored in each tenant's own schema: tenant A's logo never shows for tenant B */
+    @Test
+    void aSignInLogoBelongsToItsTenantOnly() {
+        UUID admin = UUID.randomUUID();
+        org.springframework.mock.web.MockMultipartFile logo = new org.springframework.mock.web.MockMultipartFile(
+                "file", "logo.png", "image/png", pngSignature(1024));
+        TenantContext.runAs(TENANT_A, () -> logos.upload(new UserRef(admin, "ADMIN"), logo));
+        try {
+            assertThat(logos.logo(TENANT_A)).isPresent();
+            assertThat(logos.logo(TENANT_B)).isEmpty();
+        } finally {
+            TenantContext.runAs(TENANT_A, () -> logos.remove(new UserRef(admin, "ADMIN")));
+        }
+    }
+
+    /** A file that starts with the PNG signature, of the given size: enough for the upload check */
+    private static byte[] pngSignature(int size) {
+        byte[] bytes = new byte[size];
+        byte[] signature = {(byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
+        System.arraycopy(signature, 0, bytes, 0, signature.length);
+        return bytes;
     }
 
     private static String digitsOf(String phone) {
