@@ -99,8 +99,8 @@ CREATE TABLE IF NOT EXISTS common.tenants (
 );
 
 -- Which tenant a web address belongs to (docs/plans/25-multi-domain.md). Read before the tenant is known: by Caddy's
--- certificate check (/internal/tls-allowed), by the sign-in page and by sign-in. One domain belongs to one tenant.
--- Rows are made by database/ops/tenant-domain/tenant-domain.ps1, never by a release script (they are tenant data).
+-- certificate check (/api/v1/auth/tls-allowed), by the sign-in page and by sign-in. One domain belongs to one tenant.
+-- Rows are made by database/ops/tenant-domain/tenant-domain.ps1 (phase 2 of plan 25), never by a release script (they are tenant data).
 CREATE TABLE IF NOT EXISTS common.tenant_domain (
     domain      varchar(253) NOT NULL,
     tenant_id   varchar(100) NOT NULL,
