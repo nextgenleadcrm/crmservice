@@ -25,16 +25,23 @@ public class BroadcastTick {
     private final BroadcastService broadcasts;
     private final BusinessHours hours;
     private final BroadcastStatusListener statuses;
+    private final BroadcastUploadService uploads;
 
-    public BroadcastTick(JdbcTemplate jdbc, BroadcastService broadcasts, BusinessHours hours, BroadcastStatusListener statuses) {
+    public BroadcastTick(JdbcTemplate jdbc, BroadcastService broadcasts, BusinessHours hours, BroadcastStatusListener statuses,
+                         BroadcastUploadService uploads) {
         this.jdbc = jdbc;
         this.broadcasts = broadcasts;
         this.hours = hours;
         this.statuses = statuses;
+        this.uploads = uploads;
     }
 
     public void tick(Instant now) {
         statuses.purgeWaiting(now);
+        int purged = uploads.purgeUnattached(now);
+        if (purged > 0) {
+            log.info("{} uploaded list(s) that no draft took were removed after 24 hours", purged);
+        }
         int unconfirmed = broadcasts.failUnconfirmed(now);
         if (unconfirmed > 0) {
             log.warn("{} broadcast message(s) were never confirmed and are failed, not sent again", unconfirmed);
@@ -63,6 +70,7 @@ public class BroadcastTick {
     public boolean hasWork() {
         // Waiting statuses count too: the tick drops them after an hour, also once the last broadcast has finished
         return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM broadcast WHERE status IN ('scheduled', 'sending')) "
-                + "OR EXISTS (SELECT 1 FROM broadcast_status_wait)", Boolean.class));
+                + "OR EXISTS (SELECT 1 FROM broadcast_status_wait) "
+                + "OR EXISTS (SELECT 1 FROM broadcast_upload WHERE broadcast_id IS NULL)", Boolean.class));
     }
 }
