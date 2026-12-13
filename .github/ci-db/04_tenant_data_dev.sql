@@ -127,3 +127,7 @@ INSERT INTO __TENANT_SCHEMA__.user_branch (user_id, branch_id, tenant_id)
 SELECT u.id, '22222222-0000-4000-8000-000000000001', '__TENANT_ID__'
 FROM common.users u WHERE u.tenant_id = '__TENANT_ID__'
 ON CONFLICT DO NOTHING;
+
+-- ===== Tenant addresses (docs/plans/25-multi-domain.md): the dev tenant is reached at acme.localhost =====
+INSERT INTO common.tenant_domain (domain, tenant_id, is_primary, note) VALUES ('acme.localhost', '__TENANT_ID__', true, 'dev seed')
+ON CONFLICT (domain) DO NOTHING;

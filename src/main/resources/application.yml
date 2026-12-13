@@ -93,6 +93,12 @@ crm:
   encryption-key: ${CRM_ENCRYPTION_KEY:}
   # The public origin of this service (no path), for the webhook URL the Settings page shows. Example: the ngrok URL.
   public-url: ${CRM_PUBLIC_URL:}
+  # Which address a tenant is signed in on (docs/plans/25-multi-domain.md). Host check: off, log (record, refuse nothing) or
+  # enforce. internal-host is the Host Caddy sends to crmservice for its certificate check; port 8100 is not published.
+  domains:
+    host-check: ${CRM_HOST_CHECK:off}
+    internal-host: ${CRM_INTERNAL_HOST:crmservice:8100}
+    refresh-seconds: ${CRM_DOMAIN_REFRESH_SECONDS:30}
   whatsapp-api:
     # Tokens are saved per number in Settings. The base URL changes only in tests (a fake Meta server).
     graph-version: ${WA_GRAPH_VERSION:v25.0}

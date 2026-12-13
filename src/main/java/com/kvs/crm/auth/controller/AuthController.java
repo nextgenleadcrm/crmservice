@@ -4,6 +4,7 @@ import com.kvs.crm.auth.service.AuthService;
 import com.kvs.crm.auth.service.PasswordRecoveryService;
 import com.kvs.crm.auth.service.UserDirectory.UserRef;
 import com.kvs.crm.web.CurrentUser;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -60,11 +61,11 @@ public class AuthController {
 
     /** Public: email and password in, a 30-minute token out */
     @PostMapping("/login")
-    public ResponseEntity<Object> login(@RequestBody LoginRequest body) {
+    public ResponseEntity<Object> login(@RequestBody LoginRequest body, HttpServletRequest request) {
         if (body == null || body.email() == null || body.password() == null) {
             return ResponseEntity.badRequest().body(Map.of("error", "email_and_password_required"));
         }
-        AuthService.Session session = auth.login(body.email(), body.password());
+        AuthService.Session session = auth.login(body.email(), body.password(), request.getServerName());
         return ResponseEntity.ok(Map.of(
                 "accessToken", session.accessToken(),
                 "expiresAt", session.expiresAt().toString(),
