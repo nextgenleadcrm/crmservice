@@ -39,7 +39,7 @@ public class TemplateService {
 
     /** Where a variable's value comes from. FREE_TEXT is not offered (plan 14, decision 2). */
     public static final Set<String> SOURCES = Set.of("CUSTOMER_FIRST_NAME", "PRODUCT", "DOCTOR", "REP_FIRST_NAME", "BUSINESS_NAME",
-            "APPOINTMENT_DATETIME", "APPOINTMENT_REF");
+            "APPOINTMENT_DATETIME", "APPOINTMENT_REF", "BRANCH_ADDRESS", "BRANCH_PHONE");
 
     /** The clinic's time zone: appointment times are shown in it (business hours are IST too) */
     static final ZoneId CLINIC_ZONE = ZoneId.of("Asia/Kolkata");
@@ -262,7 +262,8 @@ public class TemplateService {
         for (Variable v : t.variables().stream().sorted(java.util.Comparator.comparingInt(Variable::index)).toList()) {
             String value = fileValues.containsKey(v.index()) ? fileValues.get(v.index()) : sources.get(v.source());
             if (value == null || value.isBlank()) {
-                value = fallback(v.source());
+                // The tenant's own fallback text (Settings, Variables) when it has one, else the built-in text
+                value = sources.getOrDefault(TemplateVariableService.FALLBACK_PREFIX + v.source(), fallback(v.source()));
             }
             params.add(value);
             preview = preview.replace("{{" + v.index() + "}}", value);
@@ -279,8 +280,15 @@ public class TemplateService {
             // Only shown in the pop-up preview: a send with no appointment is refused before it fills (see needsAppointment)
             case "APPOINTMENT_DATETIME" -> "your appointment time";
             case "APPOINTMENT_REF" -> "your appointment";
+            case "BRANCH_ADDRESS" -> "our branch";
+            case "BRANCH_PHONE" -> "our branch phone";
             default -> "us";
         };
+    }
+
+    private boolean customExists(String source) {
+        Integer n = jdbc.queryForObject("SELECT count(*) FROM template_variable WHERE source = ?", Integer.class, source);
+        return n != null && n > 0;
     }
 
     /** True when the template shows an appointment and this lead has none coming up: such a message is not sent */
@@ -638,8 +646,12 @@ public class TemplateService {
         }
         Set<Integer> given = new TreeSet<>();
         for (Variable v : vars) {
-            if (v.source() == null || !SOURCES.contains(v.source())) {
-                throw ApiException.badRequest("bad_source", "Each variable comes from a lead field: customer name, product, doctor, your name or the business name");
+            if (!TemplateVariableService.isSource(v.source())) {
+                throw ApiException.badRequest("bad_source", "Each variable comes from a lead field, a branch value, the business name or one of your own values");
+            }
+            if (v.source().startsWith(TemplateVariableService.CUSTOM_PREFIX) && !customExists(v.source())) {
+                throw ApiException.badRequest("unknown_variable", "The value " + v.source().substring(TemplateVariableService.CUSTOM_PREFIX.length())
+                        + " is not in Settings, Variables any more");
             }
             if (v.example() == null || v.example().isBlank() || v.example().length() > 60) {
                 throw ApiException.badRequest("bad_example", "Each variable needs an example of up to 60 characters for Meta");

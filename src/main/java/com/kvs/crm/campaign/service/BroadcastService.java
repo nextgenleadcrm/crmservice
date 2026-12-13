@@ -1,5 +1,7 @@
 package com.kvs.crm.campaign.service;
 
+import com.kvs.crm.auth.service.BranchService;
+import com.kvs.crm.channel.service.TemplateVariableService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kvs.core.tenancy.TenantContext;
 import com.kvs.crm.auth.service.LeadAccess;
@@ -857,6 +859,10 @@ public class BroadcastService {
                         + "ORDER BY d.created_at DESC LIMIT 1", String.class, contactId)));
         out.put("BUSINESS_NAME", first(jdbc.queryForList(
                 "SELECT display_name FROM common.tenant_schemas WHERE tenant_id = ?", String.class, tenant())));
+        java.util.List<java.util.UUID> branches = contactId == null ? java.util.List.of() : jdbc.queryForList("SELECT branch_id FROM conversations WHERE contact_id = ? "
+                + "ORDER BY last_inbound_at DESC NULLS LAST, created_at DESC LIMIT 1", java.util.UUID.class, contactId);
+        out.putAll(BranchService.templateValues(jdbc, branches.isEmpty() ? null : branches.get(0)));
+        out.putAll(TemplateVariableService.sendValues(jdbc));
         return out;
     }
 

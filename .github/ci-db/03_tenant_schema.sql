@@ -15,6 +15,7 @@ CREATE TABLE branch (
     code        text         NOT NULL UNIQUE,      -- short code, e.g. 'MAIN', 'ANDHERI'
     name        text         NOT NULL,             -- shown on screens and in templates
     address     text,
+    phone       text,                             -- the branch's number in +E.164, for templates ({{BRANCH_PHONE}}); see release 2.11
     active      boolean      NOT NULL DEFAULT true,
     created_at  timestamptz  NOT NULL DEFAULT now()
 );
@@ -876,3 +877,16 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_broadcast_upload_broadcast ON broadcast_upl
 -- {"2": 1} = {{2}} takes the upload's column index 1. NULL when no variable comes from the file.
 ALTER TABLE broadcast ADD COLUMN IF NOT EXISTS file_variables jsonb
     CONSTRAINT broadcast_file_variables_check CHECK (file_variables IS NULL OR jsonb_typeof(file_variables) = 'object');
+
+-- Template variables (plan 27): the tenant's own values for {{n}}. One row per source that has an admin setting:
+-- "CUSTOM:<key>" is a value the admin names (a website, an emergency line), BUSINESS_NAME an override of the business
+-- name, and any other source a fallback text used when the lead has no value. A missing row means the default in code.
+CREATE TABLE IF NOT EXISTS template_variable (
+    source     text         PRIMARY KEY CONSTRAINT template_variable_source_check
+                            CHECK (source ~ '^(CUSTOM:[a-z0-9_]{1,40}|[A-Z_]{2,40})$'),
+    label      text         CONSTRAINT template_variable_label_check CHECK (char_length(label) BETWEEN 1 AND 60),
+    value      text         CONSTRAINT template_variable_value_check CHECK (char_length(value) <= 200),
+    fallback   text         CONSTRAINT template_variable_fallback_check CHECK (char_length(fallback) <= 60),
+    updated_at timestamptz  NOT NULL DEFAULT now(),
+    CONSTRAINT template_variable_custom_label_check CHECK (source NOT LIKE 'CUSTOM:%' OR label IS NOT NULL)
+);

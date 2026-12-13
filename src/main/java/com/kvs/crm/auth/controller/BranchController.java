@@ -22,10 +22,10 @@ import java.util.UUID;
 @RequestMapping("/api/v1")
 public class BranchController {
 
-    public record BranchBody(String code, String name, String address) {
+    public record BranchBody(String code, String name, String address, String phone) {
     }
 
-    public record BranchUpdateBody(String name, String address, Boolean active) {
+    public record BranchUpdateBody(String name, String address, String phone, Boolean active) {
     }
 
     public record RepBranchesBody(List<UUID> branchIds) {
@@ -49,12 +49,12 @@ public class BranchController {
 
     @PostMapping("/branches")
     public Branch create(@RequestBody BranchBody body, Principal principal) {
-        return branches.create(currentUser.require(principal), body.code(), body.name(), body.address());
+        return branches.create(currentUser.require(principal), body.code(), body.name(), body.address(), body.phone());
     }
 
     @PutMapping("/branches/{id}")
     public Branch update(@PathVariable UUID id, @RequestBody BranchUpdateBody body, Principal principal) {
-        return branches.update(currentUser.require(principal), id, body.name(), body.address(), body.active());
+        return branches.update(currentUser.require(principal), id, body.name(), body.address(), body.phone(), body.active());
     }
 
     /** Replaces the branches a rep or manager works at. A manager can only give branches they work at. */

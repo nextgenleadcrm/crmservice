@@ -1,5 +1,7 @@
 package com.kvs.crm.inbox.service;
 
+import com.kvs.crm.auth.service.BranchService;
+import com.kvs.crm.channel.service.TemplateVariableService;
 import com.kvs.core.tenancy.TenantContext;
 import com.kvs.crm.channel.service.SendingNumber;
 import com.kvs.crm.channel.service.TemplateService;
@@ -185,6 +187,9 @@ public class OutboundMessageService {
                         + "WHERE d.conversation_id = ? ORDER BY d.created_at DESC LIMIT 1", String.class, conversationId)));
         out.put("BUSINESS_NAME", first(jdbc.queryForList(
                 "SELECT display_name FROM common.tenant_schemas WHERE tenant_id = ?", String.class, tenant())));
+        java.util.List<java.util.UUID> branches = jdbc.queryForList("SELECT branch_id FROM conversations WHERE id = ?", java.util.UUID.class, conversationId);
+        out.putAll(BranchService.templateValues(jdbc, branches.isEmpty() ? null : branches.get(0)));
+        out.putAll(TemplateVariableService.sendValues(jdbc));
         // The next booked or confirmed appointment of this lead's deals: its time and reference for the message
         List<Map<String, Object>> next = jdbc.queryForList(
                 "SELECT a.id, a.start_at FROM appointment a JOIN deals d ON d.id = a.deal_id "

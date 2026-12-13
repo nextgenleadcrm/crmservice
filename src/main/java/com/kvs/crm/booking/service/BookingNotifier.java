@@ -1,5 +1,7 @@
 package com.kvs.crm.booking.service;
 
+import com.kvs.crm.auth.service.BranchService;
+import com.kvs.crm.channel.service.TemplateVariableService;
 import com.kvs.core.tenancy.TenantContext;
 import com.kvs.crm.channel.service.ContactMessenger;
 import com.kvs.crm.channel.service.TemplateBindings;
@@ -107,6 +109,9 @@ public class BookingNotifier {
         out.put("CUSTOMER_FIRST_NAME", greeting(booking.contactId()));
         out.put("DOCTOR", booking.doctor());
         out.put("BUSINESS_NAME", businessName());
+        java.util.List<java.util.UUID> branch = jdbc.queryForList("SELECT d.branch_id FROM appointment a JOIN deals d ON d.id = a.deal_id WHERE a.id = ?", java.util.UUID.class, booking.appointmentId());
+        out.putAll(BranchService.templateValues(jdbc, branch.isEmpty() ? null : branch.get(0)));
+        out.putAll(TemplateVariableService.sendValues(jdbc));
         out.put("APPOINTMENT_DATETIME", TemplateService.appointmentDateTime(booking.startAt()));
         out.put("APPOINTMENT_REF", TemplateService.appointmentRef(booking.appointmentId()));
         return out;
