@@ -6,17 +6,61 @@
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
-    { "key": "baseUrl", "value": "", "type": "string", "description": "e.g. http://localhost:8100/crmservice" },
-    { "key": "token", "value": "", "type": "string", "description": "Bearer token from POST /api/v1/auth/login" },
-    { "key": "broadcastId", "value": "", "type": "string" },
-    { "key": "templateId", "value": "", "type": "string", "description": "An APPROVED template from GET /api/v1/broadcasts/options" },
-    { "key": "phoneNumberId", "value": "", "type": "string", "description": "A number from GET /api/v1/broadcasts/options" },
-    { "key": "branchId", "value": "", "type": "string" },
-    { "key": "contactId", "value": "", "type": "string" }
+    {
+      "key": "baseUrl",
+      "value": "",
+      "type": "string",
+      "description": "e.g. http://localhost:8100/crmservice"
+    },
+    {
+      "key": "token",
+      "value": "",
+      "type": "string",
+      "description": "Bearer token from POST /api/v1/auth/login"
+    },
+    {
+      "key": "broadcastId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "templateId",
+      "value": "",
+      "type": "string",
+      "description": "An APPROVED template from GET /api/v1/broadcasts/options"
+    },
+    {
+      "key": "phoneNumberId",
+      "value": "",
+      "type": "string",
+      "description": "A number from GET /api/v1/broadcasts/options"
+    },
+    {
+      "key": "branchId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "contactId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "uploadId",
+      "value": "",
+      "type": "string",
+      "description": "Set from the Upload a list response."
+    }
   ],
   "auth": {
     "type": "bearer",
-    "bearer": [{ "key": "token", "value": "{{token}}", "type": "string" }]
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{token}}",
+        "type": "string"
+      }
+    ]
   },
   "item": [
     {
@@ -47,7 +91,12 @@
       "name": "Preview audience",
       "request": {
         "method": "POST",
-        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
         "url": "{{baseUrl}}/api/v1/broadcasts/preview",
         "body": {
           "mode": "raw",
@@ -60,7 +109,12 @@
       "name": "Create draft",
       "request": {
         "method": "POST",
-        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
         "url": "{{baseUrl}}/api/v1/broadcasts",
         "body": {
           "mode": "raw",
@@ -73,7 +127,12 @@
       "name": "Update draft or scheduled",
       "request": {
         "method": "PUT",
-        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
         "url": "{{baseUrl}}/api/v1/broadcasts/{{broadcastId}}",
         "body": {
           "mode": "raw",
@@ -102,7 +161,12 @@
       "name": "Schedule",
       "request": {
         "method": "POST",
-        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
         "url": "{{baseUrl}}/api/v1/broadcasts/{{broadcastId}}/schedule",
         "body": {
           "mode": "raw",
@@ -134,9 +198,19 @@
         "url": {
           "raw": "{{baseUrl}}/api/v1/broadcasts/{{broadcastId}}/recipients?status=failed&page=0&size=50",
           "query": [
-            { "key": "status", "value": "failed", "description": "Optional: pending, sent, delivered, read, replied, failed" },
-            { "key": "page", "value": "0" },
-            { "key": "size", "value": "50" }
+            {
+              "key": "status",
+              "value": "failed",
+              "description": "Optional: pending, sent, delivered, read, replied, failed"
+            },
+            {
+              "key": "page",
+              "value": "0"
+            },
+            {
+              "key": "size",
+              "value": "50"
+            }
           ]
         },
         "description": "Paged recipients with masked phones, the times, the error and the lead link."
@@ -146,7 +220,12 @@
       "name": "Set contact opt-out",
       "request": {
         "method": "PUT",
-        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
         "url": "{{baseUrl}}/api/v1/contacts/{{contactId}}/opt-out",
         "body": {
           "mode": "raw",
@@ -154,6 +233,312 @@
         },
         "description": "Manager sets or clears a contact's broadcast opt-out by hand. Returns 204. A manager reaches only contacts with a conversation at their branches (404 otherwise)."
       }
+    },
+    {
+      "name": "Uploaded list (plan 26)",
+      "item": [
+        {
+          "name": "Upload a list (multipart)",
+          "request": {
+            "method": "POST",
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/broadcasts/uploads",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "broadcasts",
+                "uploads"
+              ]
+            },
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": "",
+                  "description": "An .xlsx, .xlsm, .xls, .csv or .txt file, up to 5 MB and 5,000 rows. The type is read from the content, not the name."
+                },
+                {
+                  "key": "branchId",
+                  "value": "{{branchId}}",
+                  "type": "text"
+                },
+                {
+                  "key": "phoneColumn",
+                  "value": "",
+                  "type": "text",
+                  "description": "Optional zero-based column index; leave out to let the server guess."
+                },
+                {
+                  "key": "nameColumn",
+                  "value": "",
+                  "type": "text",
+                  "description": "Optional zero-based column index."
+                },
+                {
+                  "key": "sheet",
+                  "value": "",
+                  "type": "text",
+                  "description": "Optional sheet name when the workbook has several."
+                },
+                {
+                  "key": "replaces",
+                  "value": "",
+                  "type": "text",
+                  "description": "Optional id of an earlier upload this one replaces (sheet change)."
+                }
+              ]
+            },
+            "description": "Reads the file and stores its rows; returns the upload view (columns, counts by state, first 20 rows). Refused whole with a code when over a limit. The file bytes are not stored. Admin only. Save the returned id as uploadId."
+          }
+        },
+        {
+          "name": "View upload",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/broadcasts/uploads/{{uploadId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "broadcasts",
+                "uploads",
+                "{{uploadId}}"
+              ]
+            },
+            "description": "Upload view: columns, counts, consent. Admin only."
+          }
+        },
+        {
+          "name": "Adjust columns",
+          "request": {
+            "method": "PUT",
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/broadcasts/uploads/{{uploadId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "broadcasts",
+                "uploads",
+                "{{uploadId}}"
+              ]
+            },
+            "description": "Changes the phone or name column or the branch; the stored cells are classified again without re-reading the file.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"phoneColumn\": 0,\n  \"nameColumn\": 1,\n  \"branchId\": \"{{branchId}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Confirm consent (new numbers)",
+          "request": {
+            "method": "PUT",
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/broadcasts/uploads/{{uploadId}}/consent",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "broadcasts",
+                "uploads",
+                "{{uploadId}}",
+                "consent"
+              ]
+            },
+            "description": "Says these people agreed to WhatsApp messages. The source is required (consent_source_required when blank). Only for a send to people who never wrote to us: the uploader must name where they agreed.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"source\": \"Camp enquiry form, 13 Dec\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Withdraw consent",
+          "request": {
+            "method": "DELETE",
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/broadcasts/uploads/{{uploadId}}/consent",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "broadcasts",
+                "uploads",
+                "{{uploadId}}",
+                "consent"
+              ]
+            },
+            "description": "Takes the confirmation back; new numbers are left out again."
+          }
+        },
+        {
+          "name": "Rows by state",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/broadcasts/uploads/{{uploadId}}/rows?state=invalid&page=0&size=100",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "broadcasts",
+                "uploads",
+                "{{uploadId}}",
+                "rows"
+              ],
+              "query": [
+                {
+                  "key": "state",
+                  "value": "invalid"
+                },
+                {
+                  "key": "page",
+                  "value": "0"
+                },
+                {
+                  "key": "size",
+                  "value": "100"
+                }
+              ]
+            },
+            "description": "The rows with their state and reason. state: ready, invalid, duplicate, opted_out, recently_sent, needs_consent."
+          }
+        },
+        {
+          "name": "Rows as CSV",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/broadcasts/uploads/{{uploadId}}/rows.csv?state=invalid",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "broadcasts",
+                "uploads",
+                "{{uploadId}}",
+                "rows.csv"
+              ],
+              "query": [
+                {
+                  "key": "state",
+                  "value": "invalid"
+                }
+              ]
+            },
+            "description": "CSV download of the rows for one state. Formula cells get an apostrophe."
+          }
+        },
+        {
+          "name": "Delete upload",
+          "request": {
+            "method": "DELETE",
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/broadcasts/uploads/{{uploadId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "broadcasts",
+                "uploads",
+                "{{uploadId}}"
+              ]
+            },
+            "description": "Removes an upload no draft has taken. A draft's upload is refused (upload_in_use)."
+          }
+        },
+        {
+          "name": "Preview from upload",
+          "request": {
+            "method": "POST",
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/broadcasts/preview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "broadcasts",
+                "preview"
+              ]
+            },
+            "description": "Same as Preview audience, with the list instead of filters. The response's fileVariables gives, for each file variable, how many rows have a blank cell (they get the default text).",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Upload check\",\n  \"templateId\": \"{{templateId}}\",\n  \"phoneNumberId\": \"{{phoneNumberId}}\",\n  \"uploadId\": \"{{uploadId}}\",\n  \"fileVariables\": {\"2\": 1}\n}"
+            }
+          }
+        },
+        {
+          "name": "Create draft from upload",
+          "request": {
+            "method": "POST",
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/broadcasts",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "broadcasts"
+              ]
+            },
+            "description": "Saves a draft whose audience is the upload. fileVariables maps a template variable number (as a string) to a zero-based column index; appointment variables are refused (file_variable_appointment), an unknown column is refused (file_column_unknown). Audience is ignored.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Camp follow-up\",\n  \"templateId\": \"{{templateId}}\",\n  \"phoneNumberId\": \"{{phoneNumberId}}\",\n  \"uploadId\": \"{{uploadId}}\",\n  \"fileVariables\": {\"2\": 1}\n}"
+            }
+          }
+        }
+      ],
+      "description": "Admin only. Do not send with these requests: Send now and Schedule still need the owner's go-ahead and a test number."
     }
   ]
 }

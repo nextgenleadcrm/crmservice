@@ -249,10 +249,18 @@ public class TemplateService {
      * message never goes out with a blank where a name should be.
      */
     public Filled fill(Template t, Map<String, String> sources) {
+        return fill(t, sources, Map.of());
+    }
+
+    /**
+     * The same, where some variables take their value from a column of an uploaded list (plan 26, phase 5): {@code fileValues}
+     * is keyed by the variable's number. A blank cell falls back like a missing source value.
+     */
+    public Filled fill(Template t, Map<String, String> sources, Map<Integer, String> fileValues) {
         List<String> params = new ArrayList<>();
         String preview = t.body();
         for (Variable v : t.variables().stream().sorted(java.util.Comparator.comparingInt(Variable::index)).toList()) {
-            String value = sources.get(v.source());
+            String value = fileValues.containsKey(v.index()) ? fileValues.get(v.index()) : sources.get(v.source());
             if (value == null || value.isBlank()) {
                 value = fallback(v.source());
             }
