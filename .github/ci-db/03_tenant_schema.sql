@@ -729,19 +729,24 @@ ALTER TABLE whatsapp_template ADD COLUMN IF NOT EXISTS buttons jsonb NOT NULL DE
 -- Asks for WhatsApp call permission (Meta's call_permission_request component, plan 11); no quick-reply buttons then
 ALTER TABLE whatsapp_template ADD COLUMN IF NOT EXISTS call_permission boolean NOT NULL DEFAULT false;
 -- (migration release-2.7/2026-12-28-template-header-image.sql)
--- Header format (plan 14, image header): TEXT uses header_text (or none when it is NULL); IMAGE sends a picture kept in
--- whatsapp_template_image. Meta's own sample of the picture (its upload handle) is only needed at submit.
+-- Header format (plan 14, image header; plan 28, video header): TEXT uses header_text (or none when it is NULL); IMAGE sends a
+-- picture and VIDEO an MP4, both kept in whatsapp_template_image. Meta's own sample (its upload handle) is only needed at submit.
 ALTER TABLE whatsapp_template ADD COLUMN IF NOT EXISTS header_format text NOT NULL DEFAULT 'TEXT'
-    CHECK (header_format IN ('TEXT', 'IMAGE'));
+    CHECK (header_format IN ('TEXT', 'IMAGE', 'VIDEO'));
+ALTER TABLE whatsapp_template DROP CONSTRAINT IF EXISTS whatsapp_template_header_format_check;
+ALTER TABLE whatsapp_template ADD CONSTRAINT whatsapp_template_header_format_check CHECK (header_format IN ('TEXT', 'IMAGE', 'VIDEO'));
 -- An Authentication template's extras (plan 14): securityNote, expiryMinutes, otpType (COPY_CODE or ONE_TAP), buttonText,
 -- packageName and signatureHash (ONE_TAP). NULL for Utility and Marketing. Existing databases get it from this line.
 ALTER TABLE whatsapp_template ADD COLUMN IF NOT EXISTS auth_options jsonb;
--- The picture of an IMAGE header, one per template (JPG or PNG, at most 5 MB)
+-- The link button (16-flows.md): {"text", "url"} for one URL button; NULL when there is none. Not combined with buttons.
+ALTER TABLE whatsapp_template ADD COLUMN IF NOT EXISTS url_button jsonb;
+ALTER TABLE whatsapp_template ADD COLUMN IF NOT EXISTS phone_button jsonb;
+-- The file of an IMAGE or VIDEO header, one per template (JPG or PNG at most 5 MB; MP4 at most 16 MB)
 CREATE TABLE IF NOT EXISTS whatsapp_template_image (
     template_id   uuid        PRIMARY KEY REFERENCES whatsapp_template(id) ON DELETE CASCADE,
-    content_type  text        NOT NULL CHECK (content_type IN ('image/jpeg', 'image/png')),
+    content_type  text        NOT NULL CHECK (content_type IN ('image/jpeg', 'image/png', 'video/mp4')),
     file_name     text        NOT NULL CHECK (char_length(file_name) <= 200),
-    bytes         bytea       NOT NULL CHECK (octet_length(bytes) BETWEEN 1 AND 5242880),
+    bytes         bytea       NOT NULL CHECK (octet_length(bytes) BETWEEN 1 AND 16777216),
     sha256        text        NOT NULL,
     uploaded_by   uuid        REFERENCES common.users(id),
     uploaded_at   timestamptz NOT NULL DEFAULT now()

@@ -145,9 +145,11 @@ public class WhatsAppClient {
         template.put("language", Map.of("code", language));
         List<Map<String, Object>> components = new java.util.ArrayList<>();
         // An image header carries its picture on every send (plan 14): Meta's media id for this number
-        String imageId = images == null ? null : images.headerMediaId(phoneNumberId, name, language);
-        if (imageId != null) {
-            components.add(Map.of("type", "header", "parameters", List.of(Map.of("type", "image", "image", Map.of("id", imageId)))));
+        // A video header (plan 28) is sent the same way, as a video
+        TemplateImages.HeaderMedia media = images == null ? null : images.headerMedia(phoneNumberId, name, language);
+        if (media != null) {
+            components.add(Map.of("type", "header", "parameters",
+                    List.of(Map.of("type", media.kind(), media.kind(), Map.of("id", media.mediaId())))));
         }
         if (!params.isEmpty()) {
             components.add(Map.of(

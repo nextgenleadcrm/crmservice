@@ -56,7 +56,16 @@ public class TemplateService {
     public record Template(UUID id, String wabaId, String metaId, String name, String language, String category,
                            String headerText, String body, String footerText, List<Variable> variables, String status,
                            String rejectedReason, boolean enabled, Instant syncedAt, List<String> buttons,
-                           boolean callPermission, String headerFormat, boolean hasImage, AuthOptions auth) {
+                           boolean callPermission, String headerFormat, boolean hasImage, AuthOptions auth, UrlButton urlButton, PhoneButton phoneButton) {
+
+        /** Without a phone button (the form most callers and tests build before the phone button) */
+        public Template(UUID id, String wabaId, String metaId, String name, String language, String category, String headerText,
+                        String body, String footerText, List<Variable> variables, String status, String rejectedReason,
+                        boolean enabled, Instant syncedAt, List<String> buttons, boolean callPermission, String headerFormat,
+                        boolean hasImage, AuthOptions auth, UrlButton urlButton) {
+            this(id, wabaId, metaId, name, language, category, headerText, body, footerText, variables, status, rejectedReason,
+                    enabled, syncedAt, buttons, callPermission, headerFormat, hasImage, auth, urlButton, null);
+        }
 
         /** A Utility or Marketing template (no Authentication extras) */
         public Template(UUID id, String wabaId, String metaId, String name, String language, String category, String headerText,
@@ -64,7 +73,7 @@ public class TemplateService {
                         boolean enabled, Instant syncedAt, List<String> buttons, boolean callPermission, String headerFormat,
                         boolean hasImage) {
             this(id, wabaId, metaId, name, language, category, headerText, body, footerText, variables, status, rejectedReason,
-                    enabled, syncedAt, buttons, callPermission, headerFormat, hasImage, null);
+                    enabled, syncedAt, buttons, callPermission, headerFormat, hasImage, null, null);
         }
 
         /** A template without an image header (the form most callers and tests build) */
@@ -75,8 +84,9 @@ public class TemplateService {
                     enabled, syncedAt, buttons, callPermission, TEXT, false);
         }
 
-        public boolean imageHeader() {
-            return IMAGE.equals(headerFormat);
+        /** A picture or a video header: the file is kept in whatsapp_template_image and sent with the template */
+        public boolean mediaHeader() {
+            return IMAGE.equals(headerFormat) || VIDEO.equals(headerFormat);
         }
 
         /** A one-time code template (Meta's Authentication category): never sent to a lead from the app */
@@ -89,7 +99,7 @@ public class TemplateService {
          * Authentication template's {{1}} is the code, filled when it is sent, so it is complete as it is.
          */
         public boolean complete() {
-            return authentication() || variables.size() == placeholders(body).size() && (!imageHeader() || hasImage);
+            return authentication() || variables.size() == placeholders(body).size() && (!mediaHeader() || hasImage);
         }
     }
 
@@ -102,6 +112,17 @@ public class TemplateService {
                               String packageName, String signatureHash) {
     }
 
+    /** A link button: the text the customer taps and the https address it opens (a fixed address, no variable) */
+    public record UrlButton(String text, String url) {
+    }
+
+    /** A phone button: the text the customer taps and the international number it dials. One kind of button per template. */
+    public record PhoneButton(String text, String phone) {
+    }
+
+    /** Most characters in a link address (Meta's limit for a static URL) */
+    static final int MAX_URL = 2000;
+
     /** Meta's category for one-time codes */
     public static final String AUTHENTICATION = "AUTHENTICATION";
     static final String COPY_CODE = "COPY_CODE";
@@ -111,20 +132,38 @@ public class TemplateService {
     static final String NOT_AUTH = "category <> 'AUTHENTICATION' ";
     static final Pattern PACKAGE_NAME = Pattern.compile("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$");
     static final Pattern SIGNATURE_HASH = Pattern.compile("^[A-Za-z0-9+/]{11}$");
+    /** An international phone number: + and the country code, then 7 to 14 digits */
+    static final Pattern PHONE = Pattern.compile("^\\+[1-9]\\d{7,14}$");
 
     /** Header formats: TEXT (header_text, or no header when it is empty) or IMAGE (a picture, plan 14) */
     public static final String TEXT = "TEXT";
     public static final String IMAGE = "IMAGE";
+    /** A video header (MP4, up to 16 MB, plan 28): the same file store and send path as IMAGE */
+    public static final String VIDEO = "VIDEO";
 
     /** What the editor saves */
     public record TemplateRequest(String name, String language, String headerText, String body, String footerText,
                                   List<Variable> variables, String category, List<String> buttons,
-                                  Boolean callPermission, String headerFormat, AuthOptions auth) {
+                                  Boolean callPermission, String headerFormat, AuthOptions auth, UrlButton urlButton,
+                                  PhoneButton phoneButton) {
+
+        public TemplateRequest(String name, String language, String headerText, String body, String footerText,
+                               List<Variable> variables, String category, List<String> buttons, Boolean callPermission,
+                               String headerFormat, AuthOptions auth, UrlButton urlButton) {
+            this(name, language, headerText, body, footerText, variables, category, buttons, callPermission, headerFormat, auth,
+                    urlButton, null);
+        }
+
+        public TemplateRequest(String name, String language, String headerText, String body, String footerText,
+                               List<Variable> variables, String category, List<String> buttons, Boolean callPermission,
+                               String headerFormat, AuthOptions auth) {
+            this(name, language, headerText, body, footerText, variables, category, buttons, callPermission, headerFormat, auth, null);
+        }
 
         public TemplateRequest(String name, String language, String headerText, String body, String footerText,
                                List<Variable> variables, String category, List<String> buttons, Boolean callPermission,
                                String headerFormat) {
-            this(name, language, headerText, body, footerText, variables, category, buttons, callPermission, headerFormat, null);
+            this(name, language, headerText, body, footerText, variables, category, buttons, callPermission, headerFormat, null, null);
         }
 
         public TemplateRequest(String name, String language, String headerText, String body, String footerText,
@@ -132,8 +171,14 @@ public class TemplateService {
             this(name, language, headerText, body, footerText, variables, category, buttons, callPermission, null, null);
         }
 
-        boolean imageHeader() {
-            return IMAGE.equalsIgnoreCase(headerFormat == null ? "" : headerFormat.trim());
+        /** The header the editor chose, normalised: IMAGE, VIDEO or TEXT */
+        String headerKind() {
+            String f = headerFormat == null ? "" : headerFormat.trim().toUpperCase();
+            return IMAGE.equals(f) || VIDEO.equals(f) ? f : TEXT;
+        }
+
+        boolean mediaHeader() {
+            return !TEXT.equals(headerKind());
         }
     }
 
@@ -177,7 +222,7 @@ public class TemplateService {
     private static final String COLUMNS = "id, waba_id, meta_id, name, language, category, header_text, body, footer_text, "
             + "variables::text AS variables, status, rejected_reason, enabled, synced_at, buttons::text AS buttons, call_permission, "
             + "header_format, EXISTS (SELECT 1 FROM whatsapp_template_image i WHERE i.template_id = whatsapp_template.id) AS has_image, "
-            + "auth_options::text AS auth_options";
+            + "auth_options::text AS auth_options, url_button::text AS url_button, phone_button::text AS phone_button";
 
     // ---- Reading ----
 
@@ -190,7 +235,7 @@ public class TemplateService {
     /** A sendable template as a rep sees it on the Templates page: no Meta id, status or account */
     public record Available(UUID id, String name, String language, String category, String headerFormat, String headerText,
                             String body, String footerText, List<Variable> variables, List<String> buttons,
-                            boolean callPermission, boolean hasImage) {
+                            boolean callPermission, boolean hasImage, UrlButton urlButton, PhoneButton phoneButton) {
     }
 
     /**
@@ -205,7 +250,7 @@ public class TemplateService {
                         + "AND waba_id IN (SELECT waba_id FROM whatsapp_config) ORDER BY name, language", (rs, i) -> read(rs)).stream()
                 .filter(Template::complete)
                 .map(t -> new Available(t.id(), t.name(), t.language(), t.category(), t.headerFormat(), t.headerText(), t.body(),
-                        t.footerText(), t.variables(), t.buttons(), t.callPermission(), t.hasImage()))
+                        t.footerText(), t.variables(), t.buttons(), t.callPermission(), t.hasImage(), t.urlButton(), t.phoneButton()))
                 .toList();
     }
 
@@ -330,18 +375,21 @@ public class TemplateService {
         List<String> buttons = validateButtons(request.buttons());
         String buttonsJson = toJsonList(buttons);
         boolean callPermission = validateCallPermission(request.callPermission(), buttons);
-        String headerFormat = request.imageHeader() ? IMAGE : TEXT;
-        String headerText = request.imageHeader() ? null : blankToNull(request.headerText());
+        UrlButton urlButton = validateUrlButton(request.urlButton(), buttons, callPermission);
+        String urlJson = toJsonUrl(urlButton);
+        String phoneJson = toJsonPhone(validatePhoneButton(request.phoneButton(), buttons, callPermission, urlButton));
+        String headerFormat = request.headerKind();
+        String headerText = request.mediaHeader() ? null : blankToNull(request.headerText());
         Timestamp now = Timestamp.from(clock.instant());
         if (id == null) {
             try {
                 UUID created = jdbc.queryForObject(
                         "INSERT INTO whatsapp_template (tenant_id, waba_id, name, language, category, header_text, body, footer_text, variables, "
-                                + "buttons, call_permission, header_format, auth_options, created_by, created_at, updated_at) "
-                                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), CAST(? AS jsonb), ?, ?, CAST(? AS jsonb), ?, ?, ?) RETURNING id",
+                                + "buttons, call_permission, header_format, auth_options, url_button, phone_button, created_by, created_at, updated_at) "
+                                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), CAST(? AS jsonb), ?, ?, CAST(? AS jsonb), CAST(? AS jsonb), CAST(? AS jsonb), ?, ?, ?) RETURNING id",
                         UUID.class, tenant(), sender.wabaId(), request.name(), request.language(), category,
                         headerText, request.body(), blankToNull(request.footerText()), variablesJson, buttonsJson,
-                        callPermission, headerFormat, authJson, caller.id(), now, now);
+                        callPermission, headerFormat, authJson, urlJson, phoneJson, caller.id(), now, now);
                 return get(created);
             } catch (org.springframework.dao.DuplicateKeyException e) {
                 throw ApiException.conflict("template_exists", "A template with this name and language already exists");
@@ -355,10 +403,10 @@ public class TemplateService {
         try {
             jdbc.update("UPDATE whatsapp_template SET name = ?, language = ?, category = ?, header_text = ?, body = ?, footer_text = ?, "
                             + "variables = CAST(? AS jsonb), buttons = CAST(? AS jsonb), call_permission = ?, header_format = ?, "
-                            + "auth_options = CAST(? AS jsonb), status = 'DRAFT', rejected_reason = NULL, updated_at = ? WHERE id = ?",
+                            + "auth_options = CAST(? AS jsonb), url_button = CAST(? AS jsonb), phone_button = CAST(? AS jsonb), status = 'DRAFT', rejected_reason = NULL, updated_at = ? WHERE id = ?",
                     request.name(), request.language(), category, headerText, request.body(),
-                    blankToNull(request.footerText()), variablesJson, buttonsJson, callPermission, headerFormat, authJson, now, id);
-            if (!IMAGE.equals(headerFormat)) {
+                    blankToNull(request.footerText()), variablesJson, buttonsJson, callPermission, headerFormat, authJson, urlJson, phoneJson, now, id);
+            if (TEXT.equals(headerFormat)) {
                 jdbc.update("DELETE FROM whatsapp_template_image WHERE template_id = ?", id);
             }
         } catch (org.springframework.dao.DuplicateKeyException e) {
@@ -377,7 +425,7 @@ public class TemplateService {
         if (!"DRAFT".equals(t.status()) && !"REJECTED".equals(t.status())) {
             throw ApiException.conflict("not_submittable", "This template is already with Meta or approved");
         }
-        if (t.imageHeader() && !t.hasImage()) {
+        if (t.mediaHeader() && !t.hasImage()) {
             throw ApiException.badRequest("image_missing", "Add the header picture before you submit");
         }
         if (!t.complete()) {
@@ -386,7 +434,7 @@ public class TemplateService {
         Sender sender = senderFor(t.wabaId()).orElseThrow(() -> ApiException.badRequest("no_number",
                 "The number for this template's WhatsApp account is not saved any more"));
         String token = tokenFor(sender);
-        String handle = t.imageHeader() ? images.reviewHandle(token, images.get(id).orElseThrow()) : null;
+        String handle = t.mediaHeader() ? images.reviewHandle(token, images.get(id).orElseThrow()) : null;
         List<Map<String, Object>> components = components(t, handle);
         String metaId;
         if (t.metaId() != null && "REJECTED".equals(t.status())) {
@@ -414,7 +462,7 @@ public class TemplateService {
         if (on && !"APPROVED".equals(t.status())) {
             throw ApiException.conflict("not_approved", "Only an approved template can be shown to reps");
         }
-        if (on && t.imageHeader() && !t.hasImage()) {
+        if (on && t.mediaHeader() && !t.hasImage()) {
             throw ApiException.badRequest("image_missing", "Add the header picture before you show it to reps");
         }
         if (on && !t.complete()) {
@@ -469,10 +517,10 @@ public class TemplateService {
     public Template setImage(UserRef caller, UUID id, String fileName, byte[] bytes) {
         access.requireAdmin(caller);
         Template t = get(id);
-        if (!t.imageHeader()) {
-            throw ApiException.conflict("not_image_header", "This template has no picture header");
+        if (!t.mediaHeader()) {
+            throw ApiException.conflict("not_image_header", "This template has no picture or video header");
         }
-        images.save(id, fileName, bytes, caller.id());
+        images.save(id, t.headerFormat(), fileName, bytes, caller.id());
         jdbc.update("UPDATE whatsapp_template SET updated_at = ? WHERE id = ?", Timestamp.from(clock.instant()), id);
         return get(id);
     }
@@ -685,6 +733,60 @@ public class TemplateService {
     }
 
     /**
+     * The link button, checked: a text of up to 25 characters and an https address of up to 2000 with no {{variable}}. A
+     * template has a link button or reply buttons, not both (the editor offers one kind), so it is refused with them.
+     */
+    static UrlButton validateUrlButton(UrlButton b, List<String> quickReplies, boolean callPermission) {
+        if (b == null || (blankToNull(b.text()) == null && blankToNull(b.url()) == null)) {
+            return null;
+        }
+        if (!quickReplies.isEmpty() || callPermission) {
+            throw ApiException.badRequest("bad_button_mix", "A template has a link button or reply buttons, not both");
+        }
+        String text = b.text() == null ? "" : b.text().trim();
+        String url = b.url() == null ? "" : b.url().trim();
+        if (text.isEmpty() || text.length() > MAX_BUTTON_TEXT) {
+            throw ApiException.badRequest("bad_button", "A button text is at most " + MAX_BUTTON_TEXT + " characters");
+        }
+        if (!url.startsWith("https://") || url.length() > MAX_URL || url.contains(" ") || url.contains("{{")) {
+            throw ApiException.badRequest("bad_url", "The link must start with https://, have no spaces and no {{variables}}");
+        }
+        try {
+            java.net.URI uri = new java.net.URI(url);
+            if (uri.getHost() == null) {
+                throw ApiException.badRequest("bad_url", "The link is not a valid web address");
+            }
+        } catch (java.net.URISyntaxException e) {
+            throw ApiException.badRequest("bad_url", "The link is not a valid web address");
+        }
+        return new UrlButton(text, url);
+    }
+
+    /**
+     * The phone button, checked: a text of up to 25 characters and a number in the international form (spaces and dashes are
+     * dropped). It is one kind of button, so it is refused with a link button, reply buttons or the call-permission request.
+     */
+    static PhoneButton validatePhoneButton(PhoneButton b, List<String> quickReplies, boolean callPermission, UrlButton url) {
+        if (b == null || (blankToNull(b.text()) == null && blankToNull(b.phone()) == null)) {
+            return null;
+        }
+        if (!quickReplies.isEmpty() || callPermission || url != null) {
+            throw ApiException.badRequest("bad_button_mix",
+                    "A template has one kind of button: a phone button, a link button or reply buttons");
+        }
+        String text = b.text() == null ? "" : b.text().trim();
+        String phone = b.phone() == null ? "" : b.phone().replaceAll("[\\s-]", "");
+        if (text.isEmpty() || text.length() > MAX_BUTTON_TEXT) {
+            throw ApiException.badRequest("bad_button", "A button text is at most " + MAX_BUTTON_TEXT + " characters");
+        }
+        if (!PHONE.matcher(phone).matches()) {
+            throw ApiException.badRequest("bad_phone",
+                    "The phone number must be in the international form, with + and the country code, such as +919876543210");
+        }
+        return new PhoneButton(text, phone);
+    }
+
+    /**
      * Whether the template asks for WhatsApp call permission (Meta's call_permission_request component). Meta's button
      * is fixed, so it is not combined with quick-reply buttons.
      */
@@ -720,8 +822,8 @@ public class TemplateService {
             return authComponents(t.auth() == null ? validateAuth(null) : t.auth());
         }
         List<Map<String, Object>> components = new ArrayList<>();
-        if (t.imageHeader()) {
-            components.add(Map.of("type", "HEADER", "format", "IMAGE", "example", Map.of("header_handle", List.of(imageHandle))));
+        if (t.mediaHeader()) {
+            components.add(Map.of("type", "HEADER", "format", t.headerFormat(), "example", Map.of("header_handle", List.of(imageHandle))));
         } else if (t.headerText() != null) {
             components.add(Map.of("type", "HEADER", "format", "TEXT", "text", t.headerText()));
         }
@@ -734,6 +836,14 @@ public class TemplateService {
         components.add(body);
         if (t.footerText() != null) {
             components.add(Map.of("type", "FOOTER", "text", t.footerText()));
+        }
+        if (t.phoneButton() != null) {
+            components.add(Map.of("type", "BUTTONS", "buttons", List.of(
+                    Map.of("type", "PHONE_NUMBER", "text", t.phoneButton().text(), "phone_number", t.phoneButton().phone()))));
+        }
+        if (t.urlButton() != null) {
+            components.add(Map.of("type", "BUTTONS", "buttons", List.of(
+                    Map.of("type", "URL", "text", t.urlButton().text(), "url", t.urlButton().url()))));
         }
         if (!t.buttons().isEmpty()) {
             components.add(Map.of("type", "BUTTONS", "buttons", t.buttons().stream()
@@ -841,8 +951,9 @@ public class TemplateService {
         Timestamp now = Timestamp.from(clock.instant());
         String headerFormat = TEXT;
         for (JsonNode c : t.path("components")) {
-            if ("HEADER".equalsIgnoreCase(c.path("type").asText("")) && "IMAGE".equalsIgnoreCase(c.path("format").asText(""))) {
-                headerFormat = IMAGE;
+            String format = c.path("format").asText("").toUpperCase();
+            if ("HEADER".equalsIgnoreCase(c.path("type").asText("")) && (IMAGE.equals(format) || VIDEO.equals(format))) {
+                headerFormat = format;
             }
         }
         List<Map<String, Object>> existing = jdbc.queryForList(
@@ -860,6 +971,8 @@ public class TemplateService {
         String header = null;
         String footer = null;
         List<String> buttons = new ArrayList<>();
+        UrlButton urlButton = null;
+        PhoneButton phoneButton = null;
         boolean callPermission = false;
         for (JsonNode c : t.path("components")) {
             switch (c.path("type").asText("").toUpperCase()) {
@@ -872,6 +985,12 @@ public class TemplateService {
                         if ("QUICK_REPLY".equalsIgnoreCase(b.path("type").asText("")) && !b.path("text").asText("").isBlank()) {
                             buttons.add(b.path("text").asText());
                         }
+                        if ("URL".equalsIgnoreCase(b.path("type").asText(""))) {
+                            urlButton = new UrlButton(b.path("text").asText(""), b.path("url").asText(""));
+                        }
+                        if ("PHONE_NUMBER".equalsIgnoreCase(b.path("type").asText(""))) {
+                            phoneButton = new PhoneButton(b.path("text").asText(""), b.path("phone_number").asText(""));
+                        }
                     }
                 }
                 default -> { }
@@ -883,15 +1002,18 @@ public class TemplateService {
             body = body.isBlank() ? authBody(a) : body;
             footer = footer == null ? authFooter(a) : footer;
             buttons.clear();
+            urlButton = null;
+            phoneButton = null;
         }
         if (body.isBlank()) {
             return;
         }
         jdbc.update("INSERT INTO whatsapp_template (tenant_id, waba_id, meta_id, name, language, category, header_text, body, footer_text, "
-                        + "buttons, call_permission, header_format, auth_options, status, rejected_reason, enabled, synced_at, created_at, updated_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), ?, ?, CAST(? AS jsonb), ?, ?, false, ?, ?, ?)",
-                tenant(), wabaId, metaId, name, language, category, IMAGE.equals(headerFormat) ? null : header, body, footer,
-                toJsonList(buttons), callPermission, headerFormat, authJson, status, reason, now, now, now);
+                        + "buttons, call_permission, header_format, auth_options, url_button, phone_button, status, rejected_reason, enabled, synced_at, created_at, updated_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), ?, ?, CAST(? AS jsonb), CAST(? AS jsonb), CAST(? AS jsonb), ?, ?, false, ?, ?, ?)",
+                tenant(), wabaId, metaId, name, language, category, !TEXT.equals(headerFormat) ? null : header, body, footer,
+                toJsonList(buttons), callPermission, headerFormat, authJson, toJsonUrl(urlButton), toJsonPhone(phoneButton), status,
+                reason, now, now, now);
     }
 
     private Template get(UUID id) {
@@ -909,7 +1031,40 @@ public class TemplateService {
                 rs.getString("footer_text"), variables(rs.getString("variables")), rs.getString("status"),
                 rs.getString("rejected_reason"), rs.getBoolean("enabled"), synced == null ? null : synced.toInstant(),
                 buttons(rs.getString("buttons")), rs.getBoolean("call_permission"), rs.getString("header_format"),
-                rs.getBoolean("has_image"), authOptions(rs.getString("auth_options")));
+                rs.getBoolean("has_image"), authOptions(rs.getString("auth_options")), urlButton(rs.getString("url_button")),
+                phoneButton(rs.getString("phone_button")));
+    }
+
+    private PhoneButton phoneButton(String text) {
+        try {
+            return text == null ? null : json.readValue(text, PhoneButton.class);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private UrlButton urlButton(String text) {
+        try {
+            return text == null ? null : json.readValue(text, UrlButton.class);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String toJsonPhone(PhoneButton b) {
+        try {
+            return b == null ? null : json.writeValueAsString(b);
+        } catch (Exception e) {
+            throw new IllegalStateException("Could not store the phone button");
+        }
+    }
+
+    private String toJsonUrl(UrlButton b) {
+        try {
+            return b == null ? null : json.writeValueAsString(b);
+        } catch (Exception e) {
+            throw new IllegalStateException("Could not store the link button");
+        }
     }
 
     private AuthOptions authOptions(String text) {

@@ -226,9 +226,14 @@ public class BroadcastService {
                 m.put("language", t.language());
                 m.put("category", t.category());
                 m.put("headerText", t.headerText());
+                // The header format and whether a picture is stored: the wizard shows the picture in its phone preview
+                m.put("headerFormat", t.headerFormat());
+                m.put("hasImage", t.hasImage());
                 m.put("body", t.body());
                 m.put("footerText", t.footerText());
                 m.put("buttons", t.buttons());
+                m.put("urlButton", t.urlButton());
+                m.put("phoneButton", t.phoneButton());
                 m.put("sources", t.variables().stream().map(TemplateService.Variable::source).toList());
                 // The variable numbers, so the wizard can name each one that a file column may fill (plan 26, phase 5)
                 m.put("variables", t.variables().stream()
