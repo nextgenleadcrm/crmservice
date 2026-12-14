@@ -33,6 +33,11 @@ repositories {
             }
         }
     }
+    // Google's official Maven Central mirror avoids repo.maven.apache.org HTTP 429 rate limits in CI;
+    // mavenCentral() stays as fallback if a newly published artifact has not synced yet.
+    maven {
+        url = 'https://maven-central.storage-download.googleapis.com/maven2'
+    }
     mavenCentral()
 }
 
