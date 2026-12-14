@@ -1,5 +1,7 @@
 package com.kvs.crm.automation.service;
 
+import com.kvs.crm.auth.service.BranchService;
+import com.kvs.crm.channel.service.TemplateVariableService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kvs.core.tenancy.TenantContext;
@@ -929,6 +931,9 @@ public class FlowEngine {
                 + "WHERE d.id = ?", run.dealId()));
         out.put("DOCTOR", one("SELECT doc.name FROM deals d JOIN doctor doc ON doc.id = d.doctor_id WHERE d.id = ?", run.dealId()));
         out.put("BUSINESS_NAME", one("SELECT display_name FROM common.tenant_schemas WHERE tenant_id = ?", tenant()));
+        List<java.util.UUID> branch = jdbc.queryForList("SELECT branch_id FROM deals WHERE id = ?", java.util.UUID.class, run.dealId());
+        out.putAll(BranchService.templateValues(jdbc, branch.isEmpty() ? null : branch.get(0)));
+        out.putAll(TemplateVariableService.sendValues(jdbc));
         List<Map<String, Object>> next = jdbc.queryForList("SELECT id, start_at FROM appointment WHERE deal_id = ? "
                 + "AND status IN ('BOOKED','CONFIRMED') AND start_at >= ? ORDER BY start_at LIMIT 1", run.dealId(), Timestamp.from(now));
         if (!next.isEmpty()) {

@@ -33,6 +33,11 @@ repositories {
             }
         }
     }
+    // Google's official Maven Central mirror avoids repo.maven.apache.org HTTP 429 rate limits in CI;
+    // mavenCentral() stays as fallback if a newly published artifact has not synced yet.
+    maven {
+        url = 'https://maven-central.storage-download.googleapis.com/maven2'
+    }
     mavenCentral()
 }
 
@@ -46,6 +51,11 @@ dependencies {
     // School ERP's shared libraries (same coordinates as the other services)
     implementation 'com.kvs.core:ms-core:1.0.0-SNAPSHOT'
     implementation 'com.kvs.core:ms-messaging:1.0.0-SNAPSHOT'
+
+    // Broadcast upload (plan 26): read Excel (.xlsx, .xls) and CSV files, and check phone numbers
+    implementation 'org.apache.poi:poi-ooxml:5.5.1'
+    implementation 'org.apache.commons:commons-csv:1.14.1'
+    implementation 'com.googlecode.libphonenumber:libphonenumber:9.0.45'
 
     runtimeOnly 'org.postgresql:postgresql'
 

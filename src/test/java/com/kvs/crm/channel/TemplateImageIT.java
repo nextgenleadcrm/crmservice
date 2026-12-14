@@ -46,6 +46,8 @@ class TemplateImageIT {
     static final String NUMBER = "1472233762638906";
     static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 0, 0, 13};
     static final byte[] JPG = {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 0, 16, 'J', 'F', 'I', 'F'};
+    /** An MP4: a box size, then 'ftyp' at byte 4 */
+    static final byte[] MP4 = {0, 0, 0, 24, 'f', 't', 'y', 'p', 'm', 'p', '4', '2', 0, 0, 0, 0};
 
     @Autowired TemplateService templates;
     @Autowired TemplateImages images;
@@ -63,6 +65,8 @@ class TemplateImageIT {
         jdbc.update("DELETE FROM " + SCHEMA + ".whatsapp_media_upload");
         tenantNumber(jdbc, NUMBER, true);
         // Another test's number may be left as the default: templates belong to the default number's account
+        // Cleared first: the default is unique, so setting it row by row could collide with a row another test left as default
+        jdbc.update("UPDATE " + SCHEMA + ".whatsapp_config SET is_default = false");
         jdbc.update("UPDATE " + SCHEMA + ".whatsapp_config SET is_default = (phone_number_id = ?)", NUMBER);
         doReturn(new ChannelSettings.AppState("777", null, null)).when(settings).appState();
         doReturn("test-token").when(settings).accessToken(anyString());
@@ -145,6 +149,57 @@ class TemplateImageIT {
         doReturn(new ChannelSettings.AppState(null, null, null)).when(settings).appState();
         assertThatThrownBy(() -> call(() -> templates.submit(admin, t.id()))).hasMessageContaining("App ID");
         verify(graph, never()).createTemplate(anyString(), anyString(), anyString(), any());
+    }
+
+    @Test
+    void aVideoHeaderTakesAnMp4AndNoPicture() {
+        Template t = draft("VIDEO", null);
+
+        assertThat(t.headerFormat()).isEqualTo("VIDEO");
+        assertThat(t.complete()).isFalse();
+        assertThatThrownBy(() -> call(() -> templates.setImage(admin, t.id(), "a.png", PNG)))
+                .isInstanceOf(ApiException.class).hasMessageContaining("MP4");
+
+        Template withVideo = call(() -> templates.setImage(admin, t.id(), "Clinic tour.mp4", MP4));
+        assertThat(withVideo.complete()).isTrue();
+        var kept = call(() -> images.get(t.id())).orElseThrow();
+        assertThat(kept.contentType()).isEqualTo("video/mp4");
+        assertThat(kept.fileName()).isEqualTo("Clinic-tour.mp4");
+    }
+
+    @Test
+    void aPictureHeaderRefusesAnMp4() {
+        Template t = draft("IMAGE", null);
+        assertThatThrownBy(() -> call(() -> templates.setImage(admin, t.id(), "tour.mp4", MP4)))
+                .isInstanceOf(ApiException.class).hasMessageContaining("JPG or PNG");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void submitGivesMetaAVideoHeaderWithItsSample() {
+        Template t = draft("VIDEO", null);
+        call(() -> templates.setImage(admin, t.id(), "tour.mp4", MP4));
+        when(graph.uploadSample(anyString(), eq("test-token"), eq("777"), eq("tour.mp4"), eq("video/mp4"), any())).thenReturn("h:vid");
+        when(graph.createTemplate(anyString(), anyString(), anyString(), any())).thenReturn("9002");
+
+        call(() -> templates.submit(admin, t.id()));
+
+        ArgumentCaptor<Map<String, Object>> body = ArgumentCaptor.forClass(Map.class);
+        verify(graph).createTemplate(anyString(), anyString(), anyString(), body.capture());
+        var components = (List<Map<String, Object>>) body.getValue().get("components");
+        assertThat(components.get(0)).containsEntry("type", "HEADER").containsEntry("format", "VIDEO")
+                .containsEntry("example", Map.of("header_handle", List.of("h:vid")));
+    }
+
+    @Test
+    void aVideoHeaderIsSentAsAVideo() {
+        Template t = draft("VIDEO", null);
+        call(() -> templates.setImage(admin, t.id(), "tour.mp4", MP4));
+        when(graph.uploadMedia(anyString(), eq("test-token"), eq(NUMBER), eq("tour.mp4"), eq("video/mp4"), any())).thenReturn("v1");
+
+        var media = call(() -> images.headerMedia(NUMBER, "clinic_offer", "en"));
+        assertThat(media.mediaId()).isEqualTo("v1");
+        assertThat(media.kind()).isEqualTo("video");
     }
 
     @Test

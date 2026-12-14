@@ -25,8 +25,14 @@ public class TemplateImages {
 
     /** Meta's limit for a header picture */
     public static final int MAX_BYTES = 5 * 1024 * 1024;
+    /** Meta's limit for a header video (MP4, plan 28) */
+    public static final int MAX_VIDEO_BYTES = 16 * 1024 * 1024;
 
     public record Image(String contentType, String fileName, byte[] bytes, String sha256) {
+    }
+
+    /** The media id Meta gives a sent header, and its kind for the send: "image" or "video" */
+    public record HeaderMedia(String mediaId, String kind) {
     }
 
     private final JdbcTemplate jdbc;
@@ -57,17 +63,38 @@ public class TemplateImages {
         return null;
     }
 
-    /** Keeps the picture for a template, replacing the one before. Checks the type and size. */
-    void save(UUID templateId, String fileName, byte[] bytes, UUID by) {
+    /** A template's header file: a JPG or PNG picture, or an MP4 video (plan 28), by its first bytes, or null. Flows use {@link #sniff}. */
+    public static String sniffMedia(byte[] b) {
+        String image = sniff(b);
+        if (image != null) {
+            return image;
+        }
+        // An MP4 has "ftyp" at byte 4
+        if (b != null && b.length >= 12 && b[4] == 'f' && b[5] == 't' && b[6] == 'y' && b[7] == 'p') {
+            return "video/mp4";
+        }
+        return null;
+    }
+
+    /** Keeps the file for a template, replacing the one before. Checks the type (a picture for an IMAGE header, an MP4 for a VIDEO header) and size. */
+    void save(UUID templateId, String headerFormat, String fileName, byte[] bytes, UUID by) {
         if (bytes == null || bytes.length == 0) {
             throw ApiException.badRequest("no_image", "Choose a picture");
         }
-        if (bytes.length > MAX_BYTES) {
-            throw ApiException.badRequest("image_too_big", "The picture is at most 5 MB");
+        if (bytes.length > MAX_VIDEO_BYTES) {
+            throw ApiException.badRequest("image_too_big", "A picture is at most 5 MB, a video at most 16 MB");
         }
-        String type = sniff(bytes);
+        String type = sniffMedia(bytes);
         if (type == null) {
-            throw ApiException.badRequest("bad_image", "The picture is a JPG or PNG");
+            throw ApiException.badRequest("bad_image", "The file is a JPG or PNG picture, or an MP4 video");
+        }
+        boolean video = "video/mp4".equals(type);
+        if (TemplateService.VIDEO.equals(headerFormat) != video) {
+            throw ApiException.badRequest("bad_image", video ? "This template has a picture header: choose a JPG or PNG"
+                    : "This template has a video header: choose an MP4 video");
+        }
+        if (!video && bytes.length > MAX_BYTES) {
+            throw ApiException.badRequest("image_too_big", "A picture is at most 5 MB");
         }
         String name = cleanName(fileName, type);
         jdbc.update("INSERT INTO whatsapp_template_image (template_id, content_type, file_name, bytes, sha256, uploaded_by, uploaded_at) "
@@ -103,13 +130,19 @@ public class TemplateImages {
      * picture that was never uploaded here.
      */
     public String headerMediaId(String phoneNumberId, String name, String language) {
+        HeaderMedia media = headerMedia(phoneNumberId, name, language);
+        return media == null ? null : media.mediaId();
+    }
+
+    /** The media id of the template's header and its kind ("image" or "video"), or null when it has no picture or video header */
+    public HeaderMedia headerMedia(String phoneNumberId, String name, String language) {
         if (TenantContext.current().isEmpty()) {
             return null;
         }
         List<java.util.Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT t.id, i.sha256 FROM whatsapp_template t JOIN whatsapp_config c ON c.waba_id = t.waba_id "
+                "SELECT t.id, t.header_format, i.sha256 FROM whatsapp_template t JOIN whatsapp_config c ON c.waba_id = t.waba_id "
                         + "LEFT JOIN whatsapp_template_image i ON i.template_id = t.id "
-                        + "WHERE c.phone_number_id = ? AND t.name = ? AND t.language = ? AND t.header_format = 'IMAGE' LIMIT 1",
+                        + "WHERE c.phone_number_id = ? AND t.name = ? AND t.language = ? AND t.header_format IN ('IMAGE', 'VIDEO') LIMIT 1",
                 phoneNumberId, name, language);
         if (rows.isEmpty()) {
             return null;
@@ -121,8 +154,9 @@ public class TemplateImages {
         }
         UUID templateId = (UUID) rows.get(0).get("id");
         Image image = get(templateId).orElseThrow();
-        return uploads.mediaId("template_image", phoneNumberId,
+        String id = uploads.mediaId("template_image", phoneNumberId,
                 new MediaUploads.Media(sha, image.fileName(), image.contentType(), image::bytes));
+        return new HeaderMedia(id, "VIDEO".equals(rows.get(0).get("header_format")) ? "video" : "image");
     }
 
     /** The file name as Meta will see it: no path, safe characters, the right extension, at most 100 characters */
@@ -135,7 +169,8 @@ public class TemplateImages {
         if (base.length() > 90) {
             base = base.substring(0, 90);
         }
-        return base + ("image/png".equals(type) ? ".png" : "application/pdf".equals(type) ? ".pdf" : ".jpg");
+        return base + ("image/png".equals(type) ? ".png" : "application/pdf".equals(type) ? ".pdf"
+                : "video/mp4".equals(type) ? ".mp4" : ".jpg");
     }
 
     public static String sha256(byte[] bytes) {

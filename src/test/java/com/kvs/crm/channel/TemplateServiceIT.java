@@ -7,6 +7,8 @@ import com.kvs.crm.auth.service.UserDirectory.UserRef;
 import com.kvs.crm.channel.service.TemplateService;
 import com.kvs.crm.channel.service.TemplateService.AuthOptions;
 import com.kvs.crm.channel.service.TemplateService.TemplateRequest;
+import com.kvs.crm.channel.service.TemplateService.PhoneButton;
+import com.kvs.crm.channel.service.TemplateService.UrlButton;
 import com.kvs.crm.channel.service.TemplateService.Variable;
 import com.kvs.crm.web.ApiException;
 import org.junit.jupiter.api.BeforeEach;
@@ -44,6 +46,8 @@ class TemplateServiceIT {
         jdbc.update("DELETE FROM " + SCHEMA + ".whatsapp_template");
         com.kvs.crm.routing.RoutingFixtures.tenantNumber(jdbc, "1472233762638906", true);
         // Another test's number may be left as the default: templates belong to the default number's account
+        // Cleared first: the default is unique, so setting it row by row could collide with a row another test left as default
+        jdbc.update("UPDATE " + SCHEMA + ".whatsapp_config SET is_default = false");
         jdbc.update("UPDATE " + SCHEMA + ".whatsapp_config SET is_default = (phone_number_id = '1472233762638906')");
     }
 
@@ -107,6 +111,40 @@ class TemplateServiceIT {
         assertThat(saved.category()).isEqualTo("MARKETING");
         assertThat(saved.wabaId()).isEqualTo(WABA);
         assertThat(saved.variables()).extracting(Variable::source).containsExactly("CUSTOMER_FIRST_NAME");
+    }
+
+    @Test
+    void aPhoneButtonIsSavedAndReadBack() {
+        var request = new TemplateRequest("call_clinic", "en", null, "Call us any time.", null, List.of(), "UTILITY",
+                List.of(), null, null, null, null, new PhoneButton("Call us", "+91 98765 43210"));
+
+        var saved = TENANT_CALL(() -> templates.save(admin, null, request));
+
+        assertThat(saved.phoneButton()).isEqualTo(new PhoneButton("Call us", "+919876543210"));
+        assertThat(saved.urlButton()).isNull();
+        var listed = TENANT_CALL(() -> templates.list(admin)).stream().filter(x -> x.id().equals(saved.id())).findFirst();
+        assertThat(listed.orElseThrow().phoneButton()).isEqualTo(saved.phoneButton());
+    }
+
+    @Test
+    void aLinkButtonIsSavedAndReadBack() {
+        var request = new TemplateRequest("ai_updates", "en", null, "Read today's update.", null, List.of(), "MARKETING",
+                List.of(), null, null, null, new UrlButton("Watch", "https://example.com/a"));
+
+        var saved = TENANT_CALL(() -> templates.save(admin, null, request));
+
+        assertThat(saved.urlButton()).isEqualTo(new UrlButton("Watch", "https://example.com/a"));
+        assertThat(saved.buttons()).isEmpty();
+        var listed = TENANT_CALL(() -> templates.list(admin)).stream().filter(x -> x.id().equals(saved.id())).findFirst();
+        assertThat(listed.orElseThrow().urlButton()).isEqualTo(saved.urlButton());
+    }
+
+    @Test
+    void aLinkButtonIsRefusedWithReplyButtons() {
+        var request = new TemplateRequest("ai_updates", "en", null, "Read today's update.", null, List.of(), "MARKETING",
+                List.of("Yes"), null, null, null, new UrlButton("Watch", "https://example.com/a"));
+
+        assertThatThrownBy(() -> TENANT_CALL(() -> templates.save(admin, null, request))).isInstanceOf(ApiException.class);
     }
 
     @Test

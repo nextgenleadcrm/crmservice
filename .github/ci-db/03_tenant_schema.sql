@@ -15,6 +15,7 @@ CREATE TABLE branch (
     code        text         NOT NULL UNIQUE,      -- short code, e.g. 'MAIN', 'ANDHERI'
     name        text         NOT NULL,             -- shown on screens and in templates
     address     text,
+    phone       text,                             -- the branch's number in +E.164, for templates ({{BRANCH_PHONE}}); see release 2.11
     active      boolean      NOT NULL DEFAULT true,
     created_at  timestamptz  NOT NULL DEFAULT now()
 );
@@ -728,19 +729,24 @@ ALTER TABLE whatsapp_template ADD COLUMN IF NOT EXISTS buttons jsonb NOT NULL DE
 -- Asks for WhatsApp call permission (Meta's call_permission_request component, plan 11); no quick-reply buttons then
 ALTER TABLE whatsapp_template ADD COLUMN IF NOT EXISTS call_permission boolean NOT NULL DEFAULT false;
 -- (migration release-2.7/2026-12-28-template-header-image.sql)
--- Header format (plan 14, image header): TEXT uses header_text (or none when it is NULL); IMAGE sends a picture kept in
--- whatsapp_template_image. Meta's own sample of the picture (its upload handle) is only needed at submit.
+-- Header format (plan 14, image header; plan 28, video header): TEXT uses header_text (or none when it is NULL); IMAGE sends a
+-- picture and VIDEO an MP4, both kept in whatsapp_template_image. Meta's own sample (its upload handle) is only needed at submit.
 ALTER TABLE whatsapp_template ADD COLUMN IF NOT EXISTS header_format text NOT NULL DEFAULT 'TEXT'
-    CHECK (header_format IN ('TEXT', 'IMAGE'));
+    CHECK (header_format IN ('TEXT', 'IMAGE', 'VIDEO'));
+ALTER TABLE whatsapp_template DROP CONSTRAINT IF EXISTS whatsapp_template_header_format_check;
+ALTER TABLE whatsapp_template ADD CONSTRAINT whatsapp_template_header_format_check CHECK (header_format IN ('TEXT', 'IMAGE', 'VIDEO'));
 -- An Authentication template's extras (plan 14): securityNote, expiryMinutes, otpType (COPY_CODE or ONE_TAP), buttonText,
 -- packageName and signatureHash (ONE_TAP). NULL for Utility and Marketing. Existing databases get it from this line.
 ALTER TABLE whatsapp_template ADD COLUMN IF NOT EXISTS auth_options jsonb;
--- The picture of an IMAGE header, one per template (JPG or PNG, at most 5 MB)
+-- The link button (16-flows.md): {"text", "url"} for one URL button; NULL when there is none. Not combined with buttons.
+ALTER TABLE whatsapp_template ADD COLUMN IF NOT EXISTS url_button jsonb;
+ALTER TABLE whatsapp_template ADD COLUMN IF NOT EXISTS phone_button jsonb;
+-- The file of an IMAGE or VIDEO header, one per template (JPG or PNG at most 5 MB; MP4 at most 16 MB)
 CREATE TABLE IF NOT EXISTS whatsapp_template_image (
     template_id   uuid        PRIMARY KEY REFERENCES whatsapp_template(id) ON DELETE CASCADE,
-    content_type  text        NOT NULL CHECK (content_type IN ('image/jpeg', 'image/png')),
+    content_type  text        NOT NULL CHECK (content_type IN ('image/jpeg', 'image/png', 'video/mp4')),
     file_name     text        NOT NULL CHECK (char_length(file_name) <= 200),
-    bytes         bytea       NOT NULL CHECK (octet_length(bytes) BETWEEN 1 AND 5242880),
+    bytes         bytea       NOT NULL CHECK (octet_length(bytes) BETWEEN 1 AND 16777216),
     sha256        text        NOT NULL,
     uploaded_by   uuid        REFERENCES common.users(id),
     uploaded_at   timestamptz NOT NULL DEFAULT now()
@@ -821,3 +827,71 @@ CREATE INDEX IF NOT EXISTS ix_broadcast_status_wait_message ON broadcast_status_
 CREATE INDEX IF NOT EXISTS ix_broadcast_status_wait_created ON broadcast_status_wait(created_at);
 CREATE INDEX IF NOT EXISTS ix_broadcast_recipient_in_flight ON broadcast_recipient(sent_at)
     WHERE status = 'pending' AND message_id IS NULL;
+
+-- (migration release-2.11/2026-12-13-broadcast-upload.sql; docs/plans/26-broadcast-upload.md, phase 2)
+-- A broadcast's audience is its filters (the default) or a list the admin uploaded.
+ALTER TABLE broadcast ADD COLUMN IF NOT EXISTS audience_kind text NOT NULL DEFAULT 'filters'
+    CONSTRAINT broadcast_audience_kind_check CHECK (audience_kind IN ('filters', 'upload'));
+
+-- An uploaded file, kept as its rows only (the bytes are not stored). Unattached uploads are purged after 24 hours.
+CREATE TABLE IF NOT EXISTS broadcast_upload (
+    id                   uuid         PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id            varchar(100) NOT NULL,
+    broadcast_id         uuid         REFERENCES broadcast(id) ON DELETE CASCADE,   -- NULL until a draft takes it
+    file_name            text         NOT NULL CHECK (char_length(file_name) BETWEEN 1 AND 200),
+    sheet_name           text,
+    columns              jsonb        NOT NULL,            -- [{"key": "0", "header": "Name"}, ...] as read
+    has_header           boolean      NOT NULL,
+    phone_column         int          CHECK (phone_column >= 0),   -- zero-based index into columns; NULL when none was found
+    name_column          int          CHECK (name_column >= 0),
+    branch_id            uuid         NOT NULL REFERENCES branch(id),  -- where new contacts and their conversations go
+    consent_confirmed_by uuid         REFERENCES common.users(id),     -- who ticked "These people agreed"
+    consent_confirmed_at timestamptz,
+    consent_source       text         CHECK (char_length(consent_source) BETWEEN 1 AND 300),  -- what they wrote: "Camp form, 8 Dec"
+    row_count            int          NOT NULL CHECK (row_count >= 0),
+    uploaded_by          uuid         NOT NULL REFERENCES common.users(id),
+    created_at           timestamptz  NOT NULL DEFAULT now(),
+    CONSTRAINT broadcast_upload_consent_check CHECK (
+        (consent_confirmed_at IS NULL) = (consent_confirmed_by IS NULL)
+        AND (consent_confirmed_at IS NULL OR consent_source IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS ix_broadcast_upload_broadcast ON broadcast_upload(broadcast_id);
+CREATE INDEX IF NOT EXISTS ix_broadcast_upload_unattached ON broadcast_upload(created_at) WHERE broadcast_id IS NULL;
+
+-- One row per data row of the file. The file-level state only (ready, invalid, duplicate): whether a number is opted out,
+-- known or recently sent is read from contacts on each use, so it is never stale. cells holds every column as text.
+CREATE TABLE IF NOT EXISTS broadcast_upload_row (
+    upload_id   uuid    NOT NULL REFERENCES broadcast_upload(id) ON DELETE CASCADE,
+    row_no      int     NOT NULL,                        -- the row in the file, for "row 14: not a phone number"
+    raw_phone   text    NOT NULL DEFAULT '',
+    phone       text,                                    -- E.164 when usable
+    name        text    NOT NULL DEFAULT '',
+    cells       jsonb   NOT NULL DEFAULT '[]',
+    state       text    NOT NULL CHECK (state IN ('READY', 'INVALID', 'DUPLICATE')),
+    reason      text    NOT NULL DEFAULT 'NONE'
+        CHECK (reason IN ('NONE', 'NO_PHONE', 'NOT_A_PHONE', 'SHORTENED_BY_SPREADSHEET', 'REPEATED')),
+    PRIMARY KEY (upload_id, row_no)
+);
+
+-- Phase 3 (plan 26): the consent source a contact was stamped with from an uploaded list, and one draft per upload.
+ALTER TABLE contacts ADD COLUMN IF NOT EXISTS consent_source text
+    CONSTRAINT contacts_consent_source_check CHECK (consent_source IS NULL OR char_length(consent_source) BETWEEN 1 AND 300);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_broadcast_upload_broadcast ON broadcast_upload(broadcast_id) WHERE broadcast_id IS NOT NULL;
+
+-- Phase 5 (plan 26): the file columns that fill a template's variables on a broadcast from an uploaded list, as
+-- {"2": 1} = {{2}} takes the upload's column index 1. NULL when no variable comes from the file.
+ALTER TABLE broadcast ADD COLUMN IF NOT EXISTS file_variables jsonb
+    CONSTRAINT broadcast_file_variables_check CHECK (file_variables IS NULL OR jsonb_typeof(file_variables) = 'object');
+
+-- Template variables (plan 27): the tenant's own values for {{n}}. One row per source that has an admin setting:
+-- "CUSTOM:<key>" is a value the admin names (a website, an emergency line), BUSINESS_NAME an override of the business
+-- name, and any other source a fallback text used when the lead has no value. A missing row means the default in code.
+CREATE TABLE IF NOT EXISTS template_variable (
+    source     text         PRIMARY KEY CONSTRAINT template_variable_source_check
+                            CHECK (source ~ '^(CUSTOM:[a-z0-9_]{1,40}|[A-Z_]{2,40})$'),
+    label      text         CONSTRAINT template_variable_label_check CHECK (char_length(label) BETWEEN 1 AND 60),
+    value      text         CONSTRAINT template_variable_value_check CHECK (char_length(value) <= 200),
+    fallback   text         CONSTRAINT template_variable_fallback_check CHECK (char_length(fallback) <= 60),
+    updated_at timestamptz  NOT NULL DEFAULT now(),
+    CONSTRAINT template_variable_custom_label_check CHECK (source NOT LIKE 'CUSTOM:%' OR label IS NOT NULL)
+);
