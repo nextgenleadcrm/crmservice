@@ -56,7 +56,8 @@ public class WhatsAppNumberService {
     public record NumberView(String phoneNumberId, String wabaId, boolean accessTokenSet, String displayPhone,
                              String verifiedName, Instant registeredAt, Instant subscribedAppsAt, Instant lastCheckAt,
                              Boolean lastCheckOk, MetaError lastError, Instant updatedAt, String updatedBy,
-                             String label, boolean isDefault) {
+                             String label, boolean isDefault, String metaApp, String tokenSource, Instant tokenExpiresAt,
+                             Instant disconnectedAt, String disconnectReason, String businessId) {
     }
 
     /** One number as a manager sees it: no ids and no tokens. */
@@ -76,7 +77,8 @@ public class WhatsAppNumberService {
     private record Row(String phoneNumberId, String wabaId, String accessTokenEnc, String displayPhone,
                        String verifiedName, Instant registeredAt, Instant subscribedAt, Instant lastCheckAt,
                        Boolean lastCheckOk, MetaError lastError, Instant updatedAt, String updatedBy,
-                       String label, boolean isDefault) {
+                       String label, boolean isDefault, String metaApp, String tokenSource, Instant tokenExpiresAt,
+                       Instant disconnectedAt, String disconnectReason, String businessId) {
     }
 
     private final JdbcTemplate jdbc;
@@ -87,9 +89,12 @@ public class WhatsAppNumberService {
     private final TransactionTemplate tx;
     private final ObjectMapper json;
     private final Clock clock;
+    private final MetaPlatformApp platform;
 
     public WhatsAppNumberService(JdbcTemplate jdbc, SecretCipher cipher, ChannelSettings settings, MetaGraph graph,
-                                 LeadAccess access, TransactionTemplate tx, ObjectMapper json, Clock clock) {
+                                 LeadAccess access, TransactionTemplate tx, ObjectMapper json, Clock clock,
+                                 MetaPlatformApp platform) {
+        this.platform = platform;
         this.jdbc = jdbc;
         this.cipher = cipher;
         this.settings = settings;
@@ -129,6 +134,9 @@ public class WhatsAppNumberService {
         String owner = ownerOf(pnid);
         if (owner != null && !owner.equals(tenant)) {
             throw ApiException.conflict("number_owned_elsewhere", "This number is already connected to another account.");
+        }
+        if (MetaAppKind.PLATFORM.equals(metaAppOf(pnid))) {
+            throw ApiException.conflict("number_connected_via_meta", "This number is connected through Meta's sign-up. Use Reconnect on the number instead of typing a token.");
         }
         // One WhatsApp Business Account belongs to one tenant: Meta's template status webhook names only the account
         Integer wabaElsewhere = jdbc.queryForObject("SELECT count(*) FROM common.channel_number WHERE provider = ? AND waba_id = ? AND tenant_id <> ?",
@@ -230,8 +238,8 @@ public class WhatsAppNumberService {
         } catch (MetaCallException e) {
             error = e.error();
         }
-        String appId = settings.appState().appId();
-        if (error == null && appId != null) {
+        String appId = MetaAppKind.PLATFORM.equals(row.metaApp()) ? platform.appId() : settings.appState().appId();
+        if (error == null && appId != null && !appId.isEmpty()) {
             try {
                 if (!graph.subscribedAppIds("subscription", token, row.wabaId()).contains(appId)) {
                     error = new MetaError("subscription", null, null, null,
@@ -285,9 +293,19 @@ public class WhatsAppNumberService {
             throw ApiException.conflict("default_number_in_use", "Make another number the default before you remove this one.");
         }
         String tenant = tenant();
+        // Meta keeps sending the WABA's events to our app until it is unsubscribed. A failure here still removes the number.
+        String outcome = "ok";
+        if (MetaAppKind.EMBEDDED.equals(row.tokenSource()) && countOtherNumbersOnWaba(row) == 0) {
+            try {
+                graph.unsubscribe("subscribed_apps", readToken(row), row.wabaId());
+            } catch (MetaCallException | ApiException e) {
+                outcome = "unsubscribe_failed";
+            }
+        }
+        final String result = outcome;
         tx.executeWithoutResult(status -> {
             removeRow(row.phoneNumberId(), tenant);
-            audit(caller, "removed", List.of(), "ok");
+            audit(caller, "removed", List.of(), result);
         });
     }
 
@@ -307,6 +325,11 @@ public class WhatsAppNumberService {
     public List<NumberView> list(UserRef caller) {
         access.requireAdmin(caller);
         return rows("").stream().map(this::view).toList();
+    }
+
+    /** One number's view, for the Embedded Signup service after it saves. Admin checks are its callers' job. */
+    public NumberView viewOf(String phoneNumberId) {
+        return find(phoneNumberId).map(this::view).orElseThrow(() -> notFound("No WhatsApp number with that ID is connected."));
     }
 
     /** The single-number view: the default number, or the first number saved. Null when none is saved. */
@@ -374,7 +397,9 @@ public class WhatsAppNumberService {
     private List<Row> rows(String where, Object... args) {
         return jdbc.query("SELECT c.phone_number_id, c.waba_id, c.access_token_enc, c.display_phone, c.verified_name, "
                         + "c.registered_at, c.subscribed_apps_at, c.last_check_at, c.last_check_ok, c.last_error::text AS last_error, "
-                        + "c.updated_at, u.name AS updated_by, c.label, c.is_default "
+                        + "c.updated_at, u.name AS updated_by, c.label, c.is_default, "
+                        + "(SELECT n.meta_app FROM common.channel_number n WHERE n.provider = 'WHATSAPP' AND n.external_id = c.phone_number_id) AS meta_app, "
+                        + "c.token_source, c.token_expires_at, c.disconnected_at, c.disconnect_reason, c.business_id "
                         + "FROM whatsapp_config c "
                         + "LEFT JOIN common.users u ON u.id = c.updated_by "
                         + where + " ORDER BY c.is_default DESC, c.updated_at DESC",
@@ -388,13 +413,16 @@ public class WhatsAppNumberService {
                 instant(rs, "registered_at"), instant(rs, "subscribed_apps_at"), instant(rs, "last_check_at"),
                 (Boolean) rs.getObject("last_check_ok"), error == null ? null : parseError(error),
                 instant(rs, "updated_at"), rs.getString("updated_by"),
-                rs.getString("label"), rs.getBoolean("is_default"));
+                rs.getString("label"), rs.getBoolean("is_default"),
+                rs.getString("meta_app"), rs.getString("token_source"), instant(rs, "token_expires_at"),
+                instant(rs, "disconnected_at"), rs.getString("disconnect_reason"), rs.getString("business_id"));
     }
 
     private NumberView view(Row r) {
         return new NumberView(r.phoneNumberId(), r.wabaId(), r.accessTokenEnc() != null, r.displayPhone(), r.verifiedName(),
                 r.registeredAt(), r.subscribedAt(), r.lastCheckAt(), r.lastCheckOk(), r.lastError(), r.updatedAt(), r.updatedBy(),
-                r.label(), r.isDefault());
+                r.label(), r.isDefault(), r.metaApp(), r.tokenSource(), r.tokenExpiresAt(), r.disconnectedAt(),
+                r.disconnectReason(), r.businessId());
     }
 
     private String readToken(Row row) {
@@ -404,6 +432,20 @@ public class WhatsAppNumberService {
             throw ApiException.badRequest("access_token_unreadable",
                     "The saved access token can't be read. Check CRM_ENCRYPTION_KEY, then save the number again.");
         }
+    }
+
+    /** How a number reaches us: PLATFORM (Embedded Signup) or TENANT (typed in). Null when the number is not saved. */
+    String metaAppOf(String phoneNumberId) {
+        List<String> kinds = jdbc.queryForList(
+                "SELECT meta_app FROM common.channel_number WHERE provider = ? AND external_id = ?", String.class, PROVIDER, phoneNumberId);
+        return kinds.isEmpty() ? null : kinds.get(0);
+    }
+
+    /** The other numbers of this tenant that use the same WABA. */
+    private int countOtherNumbersOnWaba(Row row) {
+        Integer n = jdbc.queryForObject("SELECT count(*) FROM whatsapp_config WHERE waba_id = ? AND phone_number_id <> ?",
+                Integer.class, row.wabaId(), row.phoneNumberId());
+        return n == null ? 0 : n;
     }
 
     private String ownerOf(String phoneNumberId) {

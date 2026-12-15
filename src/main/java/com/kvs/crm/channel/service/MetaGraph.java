@@ -7,6 +7,7 @@ import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 
 import java.util.HashSet;
@@ -84,6 +85,44 @@ public class MetaGraph {
         Set<String> ids = new HashSet<>();
         body.path("data").forEach(n -> ids.add(n.path("whatsapp_business_api_data").path("id").asText()));
         return ids;
+    }
+
+    /**
+     * Exchanges the Embedded Signup code for the business token (plan 23 §2, step 6). The app secret and the code go in the
+     * query, so this call's URL must never reach a log or an exception message: every failure here is a fixed text.
+     */
+    public String exchangeCode(String step, String appId, String appSecret, String code) {
+        JsonNode body = call(step, () -> rest.get()
+                .uri("/{v}/oauth/access_token?client_id={app}&client_secret={secret}&code={code}", version, appId, appSecret, code)
+                .retrieve()
+                .body(JsonNode.class));
+        String token = body.path("access_token").asText("");
+        if (token.isBlank()) {
+            throw new MetaCallException(new MetaError(step, null, null, null, "Meta did not return an access token for the code."));
+        }
+        return token;
+    }
+
+    /**
+     * debug_token for a token the browser handed us (plan 23 §2, step 7). Asked with the app's own token, APP_ID|APP_SECRET, in
+     * the Authorization header. Returns the {@code data} object: is_valid, app_id, expires_at, scopes, granular_scopes.
+     */
+    public JsonNode debugToken(String step, String appId, String appSecret, String inputToken) {
+        JsonNode body = call(step, () -> rest.get()
+                .uri("/{v}/debug_token?input_token={input}", version, inputToken)
+                .header("Authorization", "Bearer " + appId + "|" + appSecret)
+                .retrieve()
+                .body(JsonNode.class));
+        return body.path("data");
+    }
+
+    /** Removes our app's subscription from the WABA, so Meta stops sending its events (plan 23 §4, DELETE number). */
+    public void unsubscribe(String step, String token, String wabaId) {
+        call(step, () -> rest.delete()
+                .uri("/{v}/{waba}/subscribed_apps", version, wabaId)
+                .header("Authorization", "Bearer " + token)
+                .retrieve()
+                .body(JsonNode.class));
     }
 
     // ===== WhatsApp voice calls (plan 11). POST /{phone-number-id}/calls with an action. =====
@@ -264,6 +303,9 @@ public class MetaGraph {
             throw new MetaCallException(parse(step, e.getResponseBodyAsString()));
         } catch (ResourceAccessException e) {
             throw new MetaCallException(new MetaError(step, null, null, null, "Could not reach Meta. Try again in a minute."));
+        } catch (RestClientException e) {
+            // Any other client error may name the URL, and the URL can carry a secret: say nothing of it.
+            throw new MetaCallException(new MetaError(step, null, null, null, "Meta returned an answer this service could not read."));
         }
     }
 
