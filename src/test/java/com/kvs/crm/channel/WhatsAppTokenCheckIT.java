@@ -141,6 +141,19 @@ class WhatsAppTokenCheckIT {
     }
 
     @Test
+    void theOnDemandTestOfANumberCatchesAnInvalidTokenToo() {
+        answerDebug(false, PLATFORM_APP, 0, "whatsapp_business_management", "whatsapp_business_messaging");
+
+        inTenant(() -> numbers.test(admin, PNID));
+
+        assertThat(jdbc.queryForObject("SELECT disconnect_reason FROM acmedata.whatsapp_config WHERE phone_number_id = ?", String.class, PNID))
+                .isEqualTo("token_invalid");
+        assertThat(jdbc.queryForObject("SELECT last_check_ok FROM acmedata.whatsapp_config WHERE phone_number_id = ?", Boolean.class, PNID))
+                .isFalse();
+        assertThat(alerts("stopped working")).isEqualTo(1);
+    }
+
+    @Test
     void aTokenThatLostAScopeIsUnusable() {
         answerDebug(true, PLATFORM_APP, 0, "whatsapp_business_management");
 

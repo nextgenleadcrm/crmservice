@@ -74,7 +74,7 @@ public class WhatsAppTokenCheck {
                     JsonNode debug = graph.debugToken(STEP_DEBUG, platform.appId(), platform.appSecret(),
                             cipher.decrypt(row.accessTokenEnc()));
                     checked++;
-                    if (!usable(debug)) {
+                    if (!usable(debug, platform.appId())) {
                         unusable++;
                         markUnusable(tenantId, row, now);
                     } else {
@@ -92,10 +92,10 @@ public class WhatsAppTokenCheck {
         return new Summary(checked, unusable, failed);
     }
 
-    /** Valid, issued to our app, and still with both scopes. */
-    boolean usable(JsonNode debug) {
+    /** Valid, issued to our app, and still with both scopes. Shared with the on-demand test of a number. */
+    static boolean usable(JsonNode debug, String appId) {
         if (!debug.path("is_valid").asBoolean(false)) return false;
-        if (!platform.appId().equals(debug.path("app_id").asText(""))) return false;
+        if (!appId.equals(debug.path("app_id").asText(""))) return false;
         List<String> scopes = new ArrayList<>();
         debug.path("scopes").forEach(s -> scopes.add(s.asText()));
         return scopes.containsAll(SCOPES);

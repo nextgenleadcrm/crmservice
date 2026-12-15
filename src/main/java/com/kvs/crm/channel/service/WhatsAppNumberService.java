@@ -90,11 +90,13 @@ public class WhatsAppNumberService {
     private final ObjectMapper json;
     private final Clock clock;
     private final MetaPlatformApp platform;
+    private final IntegrationAlerts alerts;
 
     public WhatsAppNumberService(JdbcTemplate jdbc, SecretCipher cipher, ChannelSettings settings, MetaGraph graph,
                                  LeadAccess access, TransactionTemplate tx, ObjectMapper json, Clock clock,
-                                 MetaPlatformApp platform) {
+                                 MetaPlatformApp platform, IntegrationAlerts alerts) {
         this.platform = platform;
+        this.alerts = alerts;
         this.jdbc = jdbc;
         this.cipher = cipher;
         this.settings = settings;
@@ -233,10 +235,25 @@ public class WhatsAppNumberService {
         MetaError error = null;
         NumberInfo info = null;
         String token = readToken(row);
-        try {
-            info = graph.number("verify_number", token, row.phoneNumberId());
-        } catch (MetaCallException e) {
-            error = e.error();
+        // An Embedded Signup token is checked first, as the daily check does (plan 23, §4): one Meta call tells us if it is still ours
+        if (MetaAppKind.EMBEDDED.equals(row.tokenSource()) && platform.enabled()) {
+            try {
+                if (!WhatsAppTokenCheck.usable(graph.debugToken(WhatsAppTokenCheck.STEP_DEBUG, platform.appId(),
+                        platform.appSecret(), token), platform.appId())) {
+                    markTokenUnusable(caller, row);
+                    error = new MetaError("token_check", null, null, null,
+                            "Meta no longer accepts this number's access. Reconnect it with Connect with Meta.");
+                }
+            } catch (MetaCallException e) {
+                error = e.error();
+            }
+        }
+        if (error == null) {
+            try {
+                info = graph.number("verify_number", token, row.phoneNumberId());
+            } catch (MetaCallException e) {
+                error = e.error();
+            }
         }
         String appId = MetaAppKind.PLATFORM.equals(row.metaApp()) ? platform.appId() : settings.appState().appId();
         if (error == null && appId != null && !appId.isEmpty()) {
@@ -261,6 +278,19 @@ public class WhatsAppNumberService {
             audit(caller, "tested", List.of(), result == null ? "ok" : "meta_error");
         });
         return view(find(row.phoneNumberId()).orElseThrow());
+    }
+
+    /** Marks an EMBEDDED number disconnected because Meta no longer accepts its token, and asks for Reconnect. */
+    private void markTokenUnusable(UserRef caller, Row row) {
+        Instant now = clock.instant();
+        tx.executeWithoutResult(status -> {
+            jdbc.update("UPDATE whatsapp_config SET token_checked_at = ?, disconnected_at = ?, disconnect_reason = 'token_invalid' "
+                    + "WHERE phone_number_id = ?", ts(now), ts(now), row.phoneNumberId());
+            audit(caller, "tested", List.of(), "token_invalid");
+        });
+        String name = row.label() != null && !row.label().isBlank() ? row.label()
+                : row.displayPhone() != null ? row.displayPhone() : row.phoneNumberId();
+        alerts.raise(tenant(), "WhatsApp access for " + name + " stopped working. Reconnect it in Settings.");
     }
 
     /** Tests the tenant's default number (the single-number Settings page). */
