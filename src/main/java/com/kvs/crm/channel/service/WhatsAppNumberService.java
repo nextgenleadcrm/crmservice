@@ -18,6 +18,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -180,6 +181,11 @@ public class WhatsAppNumberService {
         }
 
         // 3. Registration needs the two-step PIN, which is used once and never stored (as in crm_webapp).
+        if (pin != null && coexistenceOf(pnid)) {
+            // A number kept on the WhatsApp Business app is never registered: that would take it off the phone (plan 29).
+            throw ApiException.conflict("coexistence_no_register", "This number is on the WhatsApp Business app. "
+                    + "Registering it would take it off the phone, so it is not done.");
+        }
         if (pin != null) {
             fields.add("registration");
             try {
@@ -298,6 +304,22 @@ public class WhatsAppNumberService {
         access.requireAdmin(caller);
         Row row = currentRow().orElseThrow(() -> ApiException.badRequest("no_number", "No WhatsApp number is connected yet."));
         return test(caller, row.phoneNumberId());
+    }
+
+    /** Who answers a number's first messages: Lead Desk (the bot and flows) or the phone app (plan 29, §5). PHONE_APP needs coexistence. */
+    public Map<String, String> setAnswersFirst(UserRef caller, String phoneNumberId, String answersFirst) {
+        access.requireAdmin(caller);
+        String mode = answersFirst == null ? "" : answersFirst.trim();
+        if (!"LEAD_DESK".equals(mode) && !"PHONE_APP".equals(mode)) {
+            throw ApiException.badRequest("answers_first_unknown", "Choose LEAD_DESK or PHONE_APP.");
+        }
+        Row row = find(phoneNumberId).orElseThrow(() -> notFound("No WhatsApp number with that ID is connected."));
+        if ("PHONE_APP".equals(mode) && !coexistenceOf(row.phoneNumberId())) {
+            throw ApiException.conflict("not_coexistence", "Only a number that also runs in the WhatsApp Business app can answer on the phone.");
+        }
+        jdbc.update("UPDATE whatsapp_config SET answers_first = ? WHERE phone_number_id = ?", mode, row.phoneNumberId());
+        audit(caller, "answers_first", List.of(), "ok");
+        return Map.of("phoneNumberId", row.phoneNumberId(), "answersFirst", mode);
     }
 
     /** Makes a number the tenant's default: the one replies and templates use when a conversation has no number of its own. */
@@ -541,5 +563,12 @@ public class WhatsAppNumberService {
         }
         String trimmed = value.trim();
         return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    /** Whether the number was connected to stay on the WhatsApp Business app (plan 29). False for an unknown number. */
+    private boolean coexistenceOf(String phoneNumberId) {
+        return jdbc.query("SELECT coexistence FROM whatsapp_config WHERE phone_number_id = ?",
+                        (rs, i) -> rs.getBoolean("coexistence"), phoneNumberId)
+                .stream().findFirst().orElse(false);
     }
 }

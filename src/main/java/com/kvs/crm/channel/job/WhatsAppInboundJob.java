@@ -37,8 +37,10 @@ public class WhatsAppInboundJob implements JobHandler {
 
     public WhatsAppInboundJob(WebhookEventRepository events, WhatsAppInboundProcessor processor, ObjectMapper json,
                               JdbcTemplate jdbc, com.kvs.crm.inbox.service.WhatsAppCallService calls,
-                              TemplateService templates, WhatsAppAccountUpdates accountUpdates) {
+                              TemplateService templates, WhatsAppAccountUpdates accountUpdates,
+                              com.kvs.crm.channel.service.CoexistenceEvents coexistence) {
         this.accountUpdates = accountUpdates;
+        this.coexistence = coexistence;
         this.events = events;
         this.processor = processor;
         this.json = json;
@@ -50,6 +52,7 @@ public class WhatsAppInboundJob implements JobHandler {
     private final com.kvs.crm.inbox.service.WhatsAppCallService calls;
     private final TemplateService templates;
     private final WhatsAppAccountUpdates accountUpdates;
+    private final com.kvs.crm.channel.service.CoexistenceEvents coexistence;
 
     @Override
     public String type() {
@@ -84,6 +87,16 @@ public class WhatsAppInboundJob implements JobHandler {
                     if ("account_update".equals(change.path("field").asText(""))) {
                         // Names its WABA, not a phone number: the tenant owns the WABA (checked by the webhook before this job)
                         accountUpdates.apply(tenantId(), value, entry.path("id").asText(""));
+                        continue;
+                    }
+                    if (com.kvs.crm.channel.service.CoexistenceEvents.FIELDS.contains(change.path("field").asText(""))) {
+                        // Past chats, the phone's contacts and the messages it sends (plan 29, §4): only for a coexistence number of this tenant
+                        String coexPnid = value.path("metadata").path("phone_number_id").asText(null);
+                        if (coexPnid == null || !ownsNumber(coexPnid) || !coexistence.isCoexistence(coexPnid)) {
+                            log.warn("{} event without a coexistence number of this tenant: dropped", change.path("field").asText(""));
+                            continue;
+                        }
+                        coexistence.apply(change.path("field").asText(""), coexPnid, value);
                         continue;
                     }
                     String phoneNumberId = value.path("metadata").path("phone_number_id").asText(null);

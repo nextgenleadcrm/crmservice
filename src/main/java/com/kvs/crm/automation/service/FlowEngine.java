@@ -471,9 +471,18 @@ public class FlowEngine {
 
     /** A rep wrote in the conversation: the flow stops, so the customer is not asked anything more by the flow */
     public void takeOver(UUID conversationId, Instant now) {
+        takeOver(conversationId, now, "rep_replied");
+    }
+
+    /** The phone app (a coexistence number) answered the customer: the flow stops, reason phone_app (plan 29, §5) */
+    public void takeOverFromPhone(UUID conversationId, Instant now) {
+        takeOver(conversationId, now, "phone_app");
+    }
+
+    private void takeOver(UUID conversationId, Instant now, String reason) {
         for (Run run : activeRuns("deal_id IN (SELECT id FROM deals WHERE conversation_id = ?)", conversationId)) {
             event(run, "TAKEN_OVER", run.currentKey(), Map.of());
-            end(run, "TAKEN_OVER", "rep_replied", now);
+            end(run, "TAKEN_OVER", reason, now);
         }
     }
 

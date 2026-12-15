@@ -159,6 +159,17 @@ public class WhatsAppSettingsController {
                 body.label()));
     }
 
+    public record AnswersFirstBody(String answersFirst) {
+    }
+
+    /** Who answers first on a number: LEAD_DESK or PHONE_APP (a coexistence number only). Admin only. */
+    @PutMapping("/numbers/{phoneNumberId}/answers-first")
+    public java.util.Map<String, String> answersFirst(@PathVariable String phoneNumberId, @RequestBody AnswersFirstBody body, Principal principal) {
+        UserRef caller = currentUser.require(principal);
+        limiter.check(caller.id());
+        return numbers.setAnswersFirst(caller, phoneNumberId, body.answersFirst());
+    }
+
     @PostMapping("/numbers/{phoneNumberId}/test")
     public NumberView testOneNumber(@PathVariable String phoneNumberId, Principal principal) {
         UserRef caller = currentUser.require(principal);

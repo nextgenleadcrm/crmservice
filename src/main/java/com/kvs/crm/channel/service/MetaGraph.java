@@ -24,7 +24,14 @@ import java.util.function.Supplier;
 @Component
 public class MetaGraph {
 
-    public record NumberInfo(String displayPhone, String verifiedName) {
+    /**
+     * A number as Meta describes it. {@code isOnBizApp} is true while the number is also on the WhatsApp Business app on a phone
+     * (coexistence, plan 29); such a number must never be registered, since that takes it off the phone.
+     */
+    public record NumberInfo(String displayPhone, String verifiedName, boolean isOnBizApp, String platformType) {
+        public NumberInfo(String displayPhone, String verifiedName) {
+            this(displayPhone, verifiedName, false, null);
+        }
     }
 
     private final RestClient rest;
@@ -43,8 +50,10 @@ public class MetaGraph {
     }
 
     public NumberInfo number(String step, String token, String phoneNumberId) {
-        JsonNode body = get(step, token, "/{v}/{id}?fields=display_phone_number,verified_name", version, phoneNumberId);
-        return new NumberInfo(body.path("display_phone_number").asText(""), body.path("verified_name").asText(""));
+        JsonNode body = get(step, token, "/{v}/{id}?fields=display_phone_number,verified_name,is_on_biz_app,platform_type",
+                version, phoneNumberId);
+        return new NumberInfo(body.path("display_phone_number").asText(""), body.path("verified_name").asText(""),
+                body.path("is_on_biz_app").asBoolean(false), body.path("platform_type").asText(null));
     }
 
     /**
@@ -70,6 +79,28 @@ public class MetaGraph {
         Set<String> ids = new HashSet<>();
         body.path("data").forEach(n -> ids.add(n.path("id").asText()));
         return ids;
+    }
+
+    /** The numbers of a WABA that are also on the WhatsApp Business app (coexistence, plan 29). Read only. */
+    public Set<String> wabaCoexistenceNumberIds(String step, String token, String wabaId) {
+        JsonNode body = get(step, token, "/{v}/{waba}/phone_numbers?fields=id,is_on_biz_app&limit=100", version, wabaId);
+        Set<String> ids = new HashSet<>();
+        body.path("data").forEach(n -> {
+            if (n.path("is_on_biz_app").asBoolean(false)) {
+                ids.add(n.path("id").asText());
+            }
+        });
+        return ids;
+    }
+
+    /**
+     * Asks Meta to send the number's contacts or its past chats (sync_type "smb_app_state_sync" or "history"), once per number
+     * and kind, within 24 hours of onboarding (plan 29, §2). Returns Meta's request_id, which support needs.
+     */
+    public String smbAppData(String step, String token, String phoneNumberId, String syncType) {
+        JsonNode body = post(step, token, Map.of("messaging_product", "whatsapp", "sync_type", syncType),
+                "/{v}/{id}/smb_app_data", version, phoneNumberId);
+        return body.path("request_id").asText(null);
     }
 
     public void register(String step, String token, String phoneNumberId, String pin) {

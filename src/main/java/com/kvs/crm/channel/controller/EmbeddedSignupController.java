@@ -7,6 +7,7 @@ import com.kvs.crm.channel.service.EmbeddedSignupService;
 import com.kvs.crm.channel.service.EmbeddedSignupService.Session;
 import com.kvs.crm.channel.service.EmbeddedSignupService.Status;
 import com.kvs.crm.channel.service.MetaError;
+import com.kvs.crm.channel.service.PhoneSyncService;
 import com.kvs.crm.channel.service.WhatsAppNumberService.NumberView;
 import com.kvs.crm.web.CurrentUser;
 import org.springframework.http.HttpStatus;
@@ -57,10 +58,12 @@ public class EmbeddedSignupController {
     }
 
     private final EmbeddedSignupService service;
+    private final PhoneSyncService phoneSync;
     private final CurrentUser currentUser;
 
-    public EmbeddedSignupController(EmbeddedSignupService service, CurrentUser currentUser) {
+    public EmbeddedSignupController(EmbeddedSignupService service, PhoneSyncService phoneSync, CurrentUser currentUser) {
         this.service = service;
+        this.phoneSync = phoneSync;
         this.currentUser = currentUser;
     }
 
@@ -69,9 +72,28 @@ public class EmbeddedSignupController {
         return service.status(currentUser.require(principal));
     }
 
+    /** A sign-up mode: STANDARD (the default) or COEXISTENCE (the number stays on the WhatsApp Business app, plan 29). */
+    public record StartBody(String mode) {
+    }
+
     @PostMapping("/sessions")
-    public Session start(Principal principal) {
-        return service.start(currentUser.require(principal));
+    public Session start(@RequestBody(required = false) StartBody body, Principal principal) {
+        return service.start(currentUser.require(principal), body == null ? null : body.mode());
+    }
+
+    /** Which of the one-time syncs to ask Meta for (plan 29, §2). */
+    public record SyncBody(boolean contacts, boolean history) {
+    }
+
+    @GetMapping("/numbers/{phoneNumberId}/phone-sync")
+    public PhoneSyncService.SyncView syncState(@PathVariable String phoneNumberId, Principal principal) {
+        return phoneSync.view(currentUser.require(principal), phoneNumberId);
+    }
+
+    @PostMapping("/numbers/{phoneNumberId}/phone-sync")
+    public PhoneSyncService.SyncView sync(@PathVariable String phoneNumberId, @RequestBody SyncBody body, Principal principal) {
+        return phoneSync.request(currentUser.require(principal), phoneNumberId,
+                new PhoneSyncService.Kinds(body.contacts(), body.history()));
     }
 
     @PostMapping("/sessions/{id}/event")

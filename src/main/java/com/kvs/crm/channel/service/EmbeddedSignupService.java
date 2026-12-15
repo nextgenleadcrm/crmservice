@@ -48,6 +48,8 @@ public class EmbeddedSignupService {
     static final String STEP_WABA = "waba_phone_numbers";
     static final String STEP_SUBSCRIBE = "subscribed_apps";
     static final String STEP_REGISTER = "register";
+    static final String MODE_STANDARD = "STANDARD";
+    static final String MODE_COEXISTENCE = "COEXISTENCE";
 
     private static final String PROVIDER = WhatsAppNumberService.PROVIDER;
     private static final Pattern DIGITS = Pattern.compile("^[0-9]{5,20}$");
@@ -63,20 +65,20 @@ public class EmbeddedSignupService {
      * A new sign-up, returned once. The state is never stored (only its hash is), so the response is the only place it exists.
      * toString hides it.
      */
-    public record Session(UUID id, String state, String appId, String configId, String graphVersion, Instant expiresAt) {
+    public record Session(UUID id, String state, String appId, String configId, String graphVersion, Instant expiresAt, String mode) {
         @Override
         public String toString() {
-            return "Session[id=" + id + ", state=***, appId=" + appId + ", expiresAt=" + expiresAt + "]";
+            return "Session[id=" + id + ", state=***, appId=" + appId + ", expiresAt=" + expiresAt + ", mode=" + mode + "]";
         }
     }
 
-    private record SessionRow(UUID id, UUID createdBy, Instant expiresAt, Instant usedAt) {
+    private record SessionRow(UUID id, UUID createdBy, Instant expiresAt, Instant usedAt, String mode) {
     }
 
     private record Existing(Instant registeredAt, Instant subscribedAt) {
     }
 
-    private record Config(String wabaId, String tokenSource, String accessTokenEnc) {
+    private record Config(String wabaId, String tokenSource, String accessTokenEnc, boolean coexistence) {
     }
 
     private final JdbcTemplate jdbc;
@@ -117,19 +119,31 @@ public class EmbeddedSignupService {
         return new Status(enabled(), platform.appId(), platform.configId(), api.graphVersion());
     }
 
-    /** Starts one sign-up: a fresh state for this admin, valid for 10 minutes and for one use. */
+    /** Starts one standard sign-up (the number is not on the WhatsApp Business app). */
     public Session start(UserRef caller) {
+        return start(caller, MODE_STANDARD);
+    }
+
+    /**
+     * Starts one sign-up: a fresh state for this admin, valid for 10 minutes and for one use. The mode is stored on the row, so
+     * complete reads it from there and never from the browser (plan 29, §2). MODE_STANDARD or MODE_COEXISTENCE.
+     */
+    public Session start(UserRef caller, String modeIn) {
         access.requireAdmin(caller);
         limiter.check(caller.id());
         requireEnabled();
+        String mode = modeIn == null || modeIn.isBlank() ? MODE_STANDARD : modeIn.trim();
+        if (!MODE_STANDARD.equals(mode) && !MODE_COEXISTENCE.equals(mode)) {
+            throw ApiException.badRequest("mode_unknown", "The sign-up mode is STANDARD or COEXISTENCE.");
+        }
         byte[] raw = new byte[32];
         RANDOM.nextBytes(raw);
         String state = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
         Instant now = clock.instant();
         Instant expires = now.plus(SESSION_TTL);
-        UUID id = jdbc.queryForObject("INSERT INTO embedded_signup_session (state_hash, created_by, created_at, expires_at) "
-                + "VALUES (?, ?, ?, ?) RETURNING id", UUID.class, sha256Hex(state), caller.id(), ts(now), ts(expires));
-        return new Session(id, state, platform.appId(), platform.configId(), api.graphVersion(), expires);
+        UUID id = jdbc.queryForObject("INSERT INTO embedded_signup_session (state_hash, created_by, created_at, expires_at, mode) "
+                + "VALUES (?, ?, ?, ?, ?) RETURNING id", UUID.class, sha256Hex(state), caller.id(), ts(now), ts(expires), mode);
+        return new Session(id, state, platform.appId(), platform.configId(), api.graphVersion(), expires, mode);
     }
 
     /** Records that the pop-up was cancelled or failed, with the step and Meta's session ID. Diagnostic only: no number changes. */
@@ -166,7 +180,10 @@ public class EmbeddedSignupService {
         String state = trimToNull(stateIn);
         String code = trimToNull(codeIn);
         String wabaId = requireDigits(wabaIdIn, "waba_id_not_numeric", "The WhatsApp Business Account ID is digits only.");
-        String pnid = requireDigits(phoneNumberIdIn, "phone_number_id_not_numeric", "The Phone Number ID is digits only.");
+        String pnidHint = trimToNull(phoneNumberIdIn);
+        if (pnidHint != null) {
+            pnidHint = requireDigits(pnidHint, "phone_number_id_not_numeric", "The Phone Number ID is digits only.");
+        }
         String businessId = trimToNull(businessIdIn);
         if (businessId != null && !DIGITS.matcher(businessId).matches()) {
             throw ApiException.badRequest("business_id_not_numeric", "The business ID is digits only.");
@@ -195,8 +212,12 @@ public class EmbeddedSignupService {
         if (!session.expiresAt().isAfter(now)) {
             throw new ApiException(HttpStatus.GONE, "session_expired", "This sign-up is more than 10 minutes old. Start again.");
         }
+        final boolean coexistence = MODE_COEXISTENCE.equals(session.mode());
+        if (!coexistence && pnidHint == null) {
+            throw ApiException.badRequest("phone_number_id_missing", "Choose the number to connect.");
+        }
         int claimed = jdbc.update("UPDATE embedded_signup_session SET used_at = ?, waba_id = ?, phone_number_id = ? "
-                + "WHERE id = ? AND used_at IS NULL AND expires_at > ?", ts(now), wabaId, pnid, session.id(), ts(now));
+                + "WHERE id = ? AND used_at IS NULL AND expires_at > ?", ts(now), wabaId, pnidHint, session.id(), ts(now));
         if (claimed == 0) {
             throw ApiException.conflict("session_used", "This sign-up was already used. Start again.");
         }
@@ -235,7 +256,8 @@ public class EmbeddedSignupService {
         }
         Instant tokenExpires = debug.path("expires_at").asLong(0) > 0 ? Instant.ofEpochSecond(debug.path("expires_at").asLong()) : null;
 
-        // 8. The number, and that it belongs to the WABA.
+        // 8. The number, and that it belongs to the WABA. Coexistence: the number is the one of the WABA that is on the phone app.
+        final String pnid = coexistence ? coexistenceNumber(session.id(), token, wabaId, pnidHint) : pnidHint;
         NumberInfo info;
         try {
             info = graph.number(STEP_NUMBER, token, pnid);
@@ -253,6 +275,15 @@ public class EmbeddedSignupService {
         if (!wabaNumbers.contains(pnid)) {
             throw refused(session.id(), HttpStatus.UNPROCESSABLE_ENTITY, "number_not_in_waba",
                     "This number is not in that WhatsApp Business Account. Check both.", null);
+        }
+        if (coexistence && !info.isOnBizApp()) {
+            throw refused(session.id(), HttpStatus.UNPROCESSABLE_ENTITY, "number_not_on_biz_app",
+                    "Meta says this number is not on the WhatsApp Business app. Connect it without keeping the app.", null);
+        }
+        if (!coexistence && info.isOnBizApp()) {
+            // Registering a number that is on the phone app takes it off the phone: refuse, and point to coexistence.
+            throw refused(session.id(), HttpStatus.UNPROCESSABLE_ENTITY, "number_on_biz_app",
+                    "This number is on the WhatsApp Business app. Connect it with keeping the app, so it stays on the phone.", null);
         }
 
         // 9. Ownership: the number and the WABA must not belong to another tenant.
@@ -284,7 +315,10 @@ public class EmbeddedSignupService {
         }
         // 11. Registration, with the PIN the admin gave. The PIN is used once and never stored.
         Instant registeredAt = existing.map(Existing::registeredAt).orElse(null);
-        if (pin != null) {
+        if (coexistence) {
+            // Never registered: the number stays on the phone app. The stamp is the connect time, so it reads as connected.
+            registeredAt = now;
+        } else if (pin != null) {
             try {
                 graph.register(STEP_REGISTER, token, pnid, pin);
                 registeredAt = now;
@@ -314,8 +348,8 @@ public class EmbeddedSignupService {
             // The label and the default number are kept on a reconnect (new rows take the Meta name and become the default if first).
             jdbc.update("INSERT INTO whatsapp_config (phone_number_id, label, is_default, waba_id, access_token_enc, display_phone, "
                             + "verified_name, registered_at, subscribed_apps_at, last_check_at, last_check_ok, last_error, updated_by, updated_at, "
-                            + "business_id, token_source, token_expires_at, disconnected_at, disconnect_reason) "
-                            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), ?, ?, ?, 'EMBEDDED', ?, NULL, NULL) "
+                            + "business_id, token_source, token_expires_at, disconnected_at, disconnect_reason, coexistence, onboarded_at) "
+                            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), ?, ?, ?, 'EMBEDDED', ?, NULL, NULL, ?, ?) "
                             + "ON CONFLICT (phone_number_id) DO UPDATE SET waba_id = EXCLUDED.waba_id, "
                             + "access_token_enc = EXCLUDED.access_token_enc, display_phone = EXCLUDED.display_phone, "
                             + "verified_name = EXCLUDED.verified_name, registered_at = EXCLUDED.registered_at, "
@@ -323,16 +357,22 @@ public class EmbeddedSignupService {
                             + "last_check_ok = EXCLUDED.last_check_ok, last_error = EXCLUDED.last_error, "
                             + "updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at, business_id = EXCLUDED.business_id, "
                             + "token_source = 'EMBEDDED', token_expires_at = EXCLUDED.token_expires_at, "
-                            + "disconnected_at = NULL, disconnect_reason = NULL",
+                            + "disconnected_at = NULL, disconnect_reason = NULL, coexistence = EXCLUDED.coexistence, "
+                            + "onboarded_at = EXCLUDED.onboarded_at",
                     pnid, verifiedName, makeDefault, wabaId, encrypted, displayPhone, verifiedName, ts(registered), ts(subscribed),
-                    ts(now), saved == null, toJson(saved), caller.id(), ts(now), businessId, ts(tokenExpires));
+                    ts(now), saved == null, toJson(saved), caller.id(), ts(now), businessId, ts(tokenExpires), coexistence,
+                    coexistence ? ts(now) : null);
+            if (coexistence) {
+                // A new connection may ask for its one-time syncs again (plan 29, §2): the rows of an earlier connection go
+                jdbc.update("DELETE FROM phone_sync WHERE phone_number_id = ?", pnid);
+            }
             jdbc.update("UPDATE embedded_signup_session SET outcome = ?, waba_id = ?, phone_number_id = ?, last_step = ?, "
                             + "error = CAST(? AS jsonb) WHERE id = ?",
                     saved == null ? "CONNECTED" : "SAVED_WITH_ERROR", wabaId, pnid, saved == null ? null : saved.step(),
                     toJson(saved), session.id());
             jdbc.update("INSERT INTO settings_audit (area, action, fields, outcome, changed_by) VALUES (?, ?, ?::text[], ?, ?)",
                     AREA, reconnect ? "reconnected" : "connected",
-                    "{access_token,business_id,meta_app,phone_number_id,token_source,waba_id}",
+                    "{access_token,business_id,coexistence,meta_app,phone_number_id,token_source,waba_id}",
                     saved == null ? "ok" : "saved_with_meta_error", caller.id());
         });
         return numbers.viewOf(pnid);
@@ -349,6 +389,10 @@ public class EmbeddedSignupService {
             throw ApiException.badRequest("pin_invalid", "The two-step PIN is six digits.");
         }
         Config config = embeddedConfig(pnid);
+        if (config.coexistence()) {
+            throw ApiException.conflict("coexistence_no_register", "This number is on the WhatsApp Business app. "
+                    + "Registering it would take it off the phone, so it is not done.");
+        }
         Instant now = clock.instant();
         try {
             graph.register(STEP_REGISTER, readToken(config), pnid, pin);
@@ -404,9 +448,9 @@ public class EmbeddedSignupService {
     }
 
     private Optional<SessionRow> sessionByState(String state) {
-        return jdbc.query("SELECT id, created_by, expires_at, used_at FROM embedded_signup_session WHERE state_hash = ?",
+        return jdbc.query("SELECT id, created_by, expires_at, used_at, mode FROM embedded_signup_session WHERE state_hash = ?",
                         (rs, i) -> new SessionRow(rs.getObject("id", UUID.class), rs.getObject("created_by", UUID.class),
-                                instant(rs.getTimestamp("expires_at")), instant(rs.getTimestamp("used_at"))),
+                                instant(rs.getTimestamp("expires_at")), instant(rs.getTimestamp("used_at")), rs.getString("mode")),
                         sha256Hex(state))
                 .stream().findFirst();
     }
@@ -419,8 +463,10 @@ public class EmbeddedSignupService {
 
     /** A number saved through Embedded Signup. Anything else is refused: its token is not ours to renew this way. */
     private Config embeddedConfig(String pnid) {
-        List<Config> rows = jdbc.query("SELECT waba_id, token_source, access_token_enc FROM whatsapp_config WHERE phone_number_id = ?",
-                (rs, i) -> new Config(rs.getString("waba_id"), rs.getString("token_source"), rs.getString("access_token_enc")), pnid);
+        List<Config> rows = jdbc.query("SELECT waba_id, token_source, access_token_enc, coexistence FROM whatsapp_config "
+                        + "WHERE phone_number_id = ?",
+                (rs, i) -> new Config(rs.getString("waba_id"), rs.getString("token_source"), rs.getString("access_token_enc"),
+                        rs.getBoolean("coexistence")), pnid);
         if (rows.isEmpty()) {
             throw new ApiException(HttpStatus.NOT_FOUND, "number_not_found", "No WhatsApp number with that ID is connected.");
         }
@@ -429,6 +475,33 @@ public class EmbeddedSignupService {
             throw ApiException.conflict("number_not_embedded", "This number was not connected through Meta's sign-up. Use the manual entry.");
         }
         return config;
+    }
+
+    /**
+     * Coexistence: the number of the WABA that is on the WhatsApp Business app. The browser's hint, if given, must be one of
+     * them. Without a hint there must be exactly one; a choice is then made by the admin, not guessed.
+     */
+    private String coexistenceNumber(UUID sessionId, String token, String wabaId, String hint) {
+        Set<String> onApp;
+        try {
+            onApp = graph.wabaCoexistenceNumberIds(STEP_WABA, token, wabaId);
+        } catch (MetaCallException e) {
+            throw refused(sessionId, HttpStatus.UNPROCESSABLE_ENTITY, "waba_not_granted",
+                    "The sign-up does not reach that WhatsApp Business Account. Choose it again.", e.error());
+        }
+        if (hint != null) {
+            if (!onApp.contains(hint)) {
+                throw refused(sessionId, HttpStatus.UNPROCESSABLE_ENTITY, "number_not_on_biz_app",
+                        "That number is not on the WhatsApp Business app of this account. Choose it again.", null);
+            }
+            return hint;
+        }
+        if (onApp.size() != 1) {
+            throw refused(sessionId, HttpStatus.UNPROCESSABLE_ENTITY, "coexistence_number_unknown", onApp.isEmpty()
+                    ? "No number of this account is on the WhatsApp Business app. Check the phone, or connect without keeping the app."
+                    : "More than one number of this account is on the WhatsApp Business app. Choose the number.", null);
+        }
+        return onApp.iterator().next();
     }
 
     private String readToken(Config config) {

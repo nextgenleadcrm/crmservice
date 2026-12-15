@@ -566,6 +566,53 @@ CREATE TABLE IF NOT EXISTS embedded_signup_session (
     last_step        text,                            -- CANCEL's current_step, or our failing step
     error            jsonb                            -- {step, code, subcode, fbtraceId, message}; never a token or code
 );
+-- Coexistence (docs/plans/29-whatsapp-coexistence.md, §3): a sign-up mode chosen by the admin, and the number kept on the
+-- WhatsApp Business app. The mode is read from this row at complete; the browser's word is not trusted for it.
+ALTER TABLE embedded_signup_session ADD COLUMN IF NOT EXISTS mode text NOT NULL DEFAULT 'STANDARD';
+ALTER TABLE embedded_signup_session DROP CONSTRAINT IF EXISTS embedded_signup_session_mode_check;
+ALTER TABLE embedded_signup_session ADD CONSTRAINT embedded_signup_session_mode_check CHECK (mode IN ('STANDARD','COEXISTENCE'));
+ALTER TABLE whatsapp_config ADD COLUMN IF NOT EXISTS coexistence boolean NOT NULL DEFAULT false;   -- the number stays on the WhatsApp Business app
+ALTER TABLE whatsapp_config ADD COLUMN IF NOT EXISTS onboarded_at timestamptz;                    -- start of the 24-hour sync window
+
+-- The one-time history and contacts sync of a coexistence number (plan 29, §3). One row per number and kind; state moves
+-- NOT_ASKED -> ASKED -> DONE | DECLINED | EXPIRED. ASKED is also what a timed-out call leaves, since Meta may have taken it.
+CREATE TABLE IF NOT EXISTS phone_sync (
+    phone_number_id  text        NOT NULL,
+    kind             text        NOT NULL CHECK (kind IN ('CONTACTS','HISTORY')),
+    state            text        NOT NULL DEFAULT 'NOT_ASKED' CHECK (state IN ('NOT_ASKED','ASKED','RECEIVING','DONE','DECLINED','EXPIRED')),
+    request_id       text,
+    progress         int         CHECK (progress IS NULL OR progress BETWEEN 0 AND 100),
+    asked_by         uuid,
+    asked_at         timestamptz,
+    done_at          timestamptz,
+    last_error       jsonb,
+    PRIMARY KEY (phone_number_id, kind)
+);
+ALTER TABLE messages DROP CONSTRAINT IF EXISTS messages_sender_type_check;
+ALTER TABLE messages ADD CONSTRAINT messages_sender_type_check CHECK (sender_type IN ('customer','agent','bot','phone_app'));
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS edited_at timestamptz;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+
+-- The past 1:1 chats of a coexistence number (plan 29, §3): kept apart from conversations, so they open no lead and no window.
+CREATE TABLE IF NOT EXISTS wa_history_message (
+    id               uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
+    contact_id       uuid        NOT NULL REFERENCES contacts(id),
+    phone_number_id  text        NOT NULL,
+    message_id       text        NOT NULL UNIQUE,
+    direction        text        NOT NULL CHECK (direction IN ('in','out')),
+    sent_at          timestamptz NOT NULL,
+    content_type     text        NOT NULL DEFAULT 'text',
+    content_text     text,
+    media_id         text,
+    deleted_at       timestamptz,
+    edited_at        timestamptz,
+    created_at       timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ix_wa_history_contact ON wa_history_message (contact_id, sent_at);
+-- Who answers first on a number (plan 29, §5): Lead Desk (the default) or the phone app
+ALTER TABLE whatsapp_config ADD COLUMN IF NOT EXISTS answers_first text NOT NULL DEFAULT 'LEAD_DESK';
+ALTER TABLE whatsapp_config DROP CONSTRAINT IF EXISTS whatsapp_config_answers_first_check;
+ALTER TABLE whatsapp_config ADD CONSTRAINT whatsapp_config_answers_first_check CHECK (answers_first IN ('LEAD_DESK','PHONE_APP'));
 
 CREATE TABLE settings_audit (
     id          bigserial   PRIMARY KEY,
