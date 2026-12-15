@@ -55,6 +55,7 @@ class CoexistenceEventsIT {
     @Autowired WhatsAppNumberService numbers;
     @Autowired WhatsAppCallService calls;
     @Autowired KpiService kpis;
+    @Autowired com.kvs.crm.sales.service.LeadQueryService leadQueries;
     @Autowired ObjectMapper json;
     @Autowired JdbcTemplate jdbc;
 
@@ -284,6 +285,58 @@ class CoexistenceEventsIT {
 
         assertThatThrownBy(() -> TenantContext.callAs(TENANT, () -> calls.start(admin(), deal, "v=0\r\n")))
                 .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo("calling_unavailable_coexistence"));
+    }
+
+    @Test
+    void aLeadOnACoexistenceNumberSaysSoSoTheWebAppHidesCloudCalls() throws Exception {
+        runEvent(inbound(OTHER, "wamid.CX-IN4", "Hello"));
+        UUID deal = jdbc.queryForObject("SELECT d.id FROM acmedata.deals d JOIN acmedata.contacts c ON c.id = d.contact_id "
+                + "WHERE c.phone_normalized = ?", UUID.class, OTHER);
+
+        var lead = TenantContext.callAs(TENANT, () -> leadQueries.detail(admin(), deal, java.time.Instant.parse("2026-12-15T10:00:00Z")));
+
+        assertThat(lead.get("replyNumberCoexistence")).isEqualTo(true);
+    }
+
+    @Test
+    void phoneHistoryIsReadOnlyPagedNewestFirstAndHidesTheTextOfDeletedMessages() throws Exception {
+        runEvent(inbound(OTHER, "wamid.CX-IN5", "Hello"));
+        UUID deal = jdbc.queryForObject("SELECT d.id FROM acmedata.deals d JOIN acmedata.contacts c ON c.id = d.contact_id "
+                + "WHERE c.phone_normalized = ?", UUID.class, OTHER);
+        UUID contact = jdbc.queryForObject("SELECT contact_id FROM acmedata.deals WHERE id = ?", UUID.class, deal);
+        for (int i = 1; i <= 3; i++) {
+            jdbc.update("INSERT INTO acmedata.wa_history_message (contact_id, phone_number_id, message_id, direction, sent_at, content_text, deleted_at) "
+                    + "VALUES (?, ?, ?, 'out', ?, ?, ?)", contact, PNID, "wamid.CX-H" + i,
+                    java.sql.Timestamp.from(java.time.Instant.parse("2026-12-0" + i + "T10:00:00Z")), "old " + i,
+                    i == 2 ? java.sql.Timestamp.from(java.time.Instant.parse("2026-12-12T00:00:00Z")) : null);
+        }
+        java.time.Instant now = java.time.Instant.parse("2026-12-15T10:00:00Z");
+
+        var first = TenantContext.callAs(TENANT, () -> leadQueries.phoneHistory(admin(), deal, null, 2));
+        assertThat(first.count()).as("every imported row counts, the lead's own message does not").isEqualTo(3);
+        assertThat(first.items()).hasSize(2);
+        assertThat(first.items().get(0).get("contentText")).isEqualTo("old 3");
+        assertThat(first.items().get(1).get("contentText")).as("the deleted message keeps its place, not its text").isNull();
+
+        var older = TenantContext.callAs(TENANT, () -> leadQueries.phoneHistory(admin(), deal,
+                (java.time.Instant) first.items().get(1).get("sentAt"), 2));
+        assertThat(older.items()).hasSize(1);
+        assertThat(older.items().get(0).get("contentText")).isEqualTo("old 1");
+    }
+
+    @Test
+    void aRepSeesPhoneHistoryOnlyForTheirOwnLead() throws Exception {
+        runEvent(inbound(OTHER, "wamid.CX-IN6", "Hello"));
+        UUID deal = jdbc.queryForObject("SELECT d.id FROM acmedata.deals d JOIN acmedata.contacts c ON c.id = d.contact_id "
+                + "WHERE c.phone_normalized = ?", UUID.class, OTHER);
+        jdbc.update("UPDATE acmedata.deals SET assigned_to = ? WHERE id = ?", com.kvs.crm.routing.RoutingFixtures.RAVI, deal);
+
+        assertThatThrownBy(() -> TenantContext.callAs(TENANT, () -> leadQueries.phoneHistory(
+                new UserRef(com.kvs.crm.routing.RoutingFixtures.MEENA, "REP"), deal, null, 50)))
+                .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo("not_found"));
+        var own = TenantContext.callAs(TENANT, () -> leadQueries.phoneHistory(
+                new UserRef(com.kvs.crm.routing.RoutingFixtures.RAVI, "REP"), deal, null, 50));
+        assertThat(own.count()).isZero();
     }
 
     private UserRef admin() {

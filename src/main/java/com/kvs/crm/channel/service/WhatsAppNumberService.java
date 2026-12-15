@@ -58,7 +58,8 @@ public class WhatsAppNumberService {
                              String verifiedName, Instant registeredAt, Instant subscribedAppsAt, Instant lastCheckAt,
                              Boolean lastCheckOk, MetaError lastError, Instant updatedAt, String updatedBy,
                              String label, boolean isDefault, String metaApp, String tokenSource, Instant tokenExpiresAt,
-                             Instant disconnectedAt, String disconnectReason, String businessId) {
+                             Instant disconnectedAt, String disconnectReason, String businessId,
+                             boolean coexistence, String answersFirst) {
     }
 
     /** One number as a manager sees it: no ids and no tokens. */
@@ -79,7 +80,8 @@ public class WhatsAppNumberService {
                        String verifiedName, Instant registeredAt, Instant subscribedAt, Instant lastCheckAt,
                        Boolean lastCheckOk, MetaError lastError, Instant updatedAt, String updatedBy,
                        String label, boolean isDefault, String metaApp, String tokenSource, Instant tokenExpiresAt,
-                       Instant disconnectedAt, String disconnectReason, String businessId) {
+                       Instant disconnectedAt, String disconnectReason, String businessId,
+                       boolean coexistence, String answersFirst) {
     }
 
     private final JdbcTemplate jdbc;
@@ -453,7 +455,8 @@ public class WhatsAppNumberService {
                         + "c.registered_at, c.subscribed_apps_at, c.last_check_at, c.last_check_ok, c.last_error::text AS last_error, "
                         + "c.updated_at, u.name AS updated_by, c.label, c.is_default, "
                         + "(SELECT n.meta_app FROM common.channel_number n WHERE n.provider = 'WHATSAPP' AND n.external_id = c.phone_number_id) AS meta_app, "
-                        + "c.token_source, c.token_expires_at, c.disconnected_at, c.disconnect_reason, c.business_id "
+                        + "c.token_source, c.token_expires_at, c.disconnected_at, c.disconnect_reason, c.business_id, "
+                        + "c.coexistence, c.answers_first "
                         + "FROM whatsapp_config c "
                         + "LEFT JOIN common.users u ON u.id = c.updated_by "
                         + where + " ORDER BY c.is_default DESC, c.updated_at DESC",
@@ -469,14 +472,15 @@ public class WhatsAppNumberService {
                 instant(rs, "updated_at"), rs.getString("updated_by"),
                 rs.getString("label"), rs.getBoolean("is_default"),
                 rs.getString("meta_app"), rs.getString("token_source"), instant(rs, "token_expires_at"),
-                instant(rs, "disconnected_at"), rs.getString("disconnect_reason"), rs.getString("business_id"));
+                instant(rs, "disconnected_at"), rs.getString("disconnect_reason"), rs.getString("business_id"),
+                rs.getBoolean("coexistence"), rs.getString("answers_first"));
     }
 
     private NumberView view(Row r) {
         return new NumberView(r.phoneNumberId(), r.wabaId(), r.accessTokenEnc() != null, r.displayPhone(), r.verifiedName(),
                 r.registeredAt(), r.subscribedAt(), r.lastCheckAt(), r.lastCheckOk(), r.lastError(), r.updatedAt(), r.updatedBy(),
                 r.label(), r.isDefault(), r.metaApp(), r.tokenSource(), r.tokenExpiresAt(), r.disconnectedAt(),
-                r.disconnectReason(), r.businessId());
+                r.disconnectReason(), r.businessId(), r.coexistence(), r.answersFirst());
     }
 
     private String readToken(Row row) {

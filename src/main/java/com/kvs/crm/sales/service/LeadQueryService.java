@@ -137,6 +137,41 @@ public class LeadQueryService {
     }
 
     /** One lead, with its assignment history. A rep who does not own it gets not found. */
+    /** One page of the chats imported from the phone app for this lead's contact (plan 29, §6). Newest first. */
+    public record PhoneHistoryPage(long count, List<Map<String, Object>> items) {
+    }
+
+    /**
+     * Imported phone-app history for the lead's contact, read-only, newest first: 50 at a time. Pass the time of the oldest row
+     * already shown as {@code before} for the next page. A deleted message keeps its place but not its text.
+     */
+    public PhoneHistoryPage phoneHistory(UserRef caller, UUID dealId, Instant before, int limit) {
+        access.requireView(caller, dealId);
+        UUID contactId = jdbc.queryForObject("SELECT contact_id FROM deals WHERE id = ?", UUID.class, dealId);
+        int size = Math.min(Math.max(limit, 1), 50);
+        long count = jdbc.queryForObject("SELECT count(*) FROM wa_history_message WHERE contact_id = ?", Long.class, contactId);
+        List<Map<String, Object>> items = jdbc.query(
+                "SELECT id, direction, sent_at, content_type, "
+                        + "CASE WHEN deleted_at IS NULL THEN content_text END AS content_text, "
+                        + "CASE WHEN deleted_at IS NULL THEN media_id END AS media_id, edited_at, deleted_at "
+                        + "FROM wa_history_message WHERE contact_id = ? AND (?::timestamptz IS NULL OR sent_at < ?::timestamptz) "
+                        + "ORDER BY sent_at DESC LIMIT ?",
+                (rs, i) -> {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("id", rs.getObject("id", UUID.class));
+                    m.put("direction", rs.getString("direction"));
+                    m.put("sentAt", rs.getTimestamp("sent_at").toInstant());
+                    m.put("contentType", rs.getString("content_type"));
+                    m.put("contentText", rs.getString("content_text"));
+                    m.put("mediaId", rs.getString("media_id"));
+                    m.put("editedAt", rs.getTimestamp("edited_at") == null ? null : rs.getTimestamp("edited_at").toInstant());
+                    m.put("deletedAt", rs.getTimestamp("deleted_at") == null ? null : rs.getTimestamp("deleted_at").toInstant());
+                    return m;
+                },
+                contactId, before == null ? null : Timestamp.from(before), before == null ? null : Timestamp.from(before), size);
+        return new PhoneHistoryPage(count, items);
+    }
+
     public Map<String, Object> detail(UserRef caller, UUID dealId, Instant now) {
         access.requireView(caller, dealId);
         List<Map<String, Object>> rows = jdbc.query(ROW_SQL + " WHERE d.id = ?", (rs, i) -> row(rs, now), dealId);
@@ -169,6 +204,7 @@ public class LeadQueryService {
         lead.put("whatsappNumberCount", jdbc.queryForObject("SELECT count(*) FROM whatsapp_config", Integer.class));
         lead.put("replyNumberLabel", null);
         lead.put("replyNumberPhone", null);
+        lead.put("replyNumberCoexistence", false);
         UUID conversationId = (UUID) lead.get("conversationId");
         if (conversationId == null) {
             return;
@@ -179,10 +215,12 @@ public class LeadQueryService {
         } catch (IllegalStateException noNumber) {
             return;
         }
-        jdbc.query("SELECT COALESCE(NULLIF(label, ''), display_phone, phone_number_id) AS label, display_phone FROM whatsapp_config "
-                + "WHERE phone_number_id = ?", rs -> {
+        // A coexistence number also runs in the WhatsApp Business app: Cloud API calls are not offered on it (plan 29, §7)
+        jdbc.query("SELECT COALESCE(NULLIF(label, ''), display_phone, phone_number_id) AS label, display_phone, coexistence "
+                + "FROM whatsapp_config WHERE phone_number_id = ?", rs -> {
             lead.put("replyNumberLabel", rs.getString("label"));
             lead.put("replyNumberPhone", rs.getString("display_phone"));
+            lead.put("replyNumberCoexistence", rs.getBoolean("coexistence"));
         }, number);
     }
 
