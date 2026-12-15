@@ -71,7 +71,7 @@ public class WhatsAppNumberService {
      */
     public record StatusView(boolean connected, String displayPhone, String verifiedName, boolean registered,
                              boolean subscribed, Instant lastCheckAt, Boolean lastCheckOk, String lastErrorMessage,
-                             Instant lastEventAt, List<NumberStatus> numbers) {
+                             Instant lastEventAt, boolean reconnectNeeded, List<NumberStatus> numbers) {
     }
 
     private record Row(String phoneNumberId, String wabaId, String accessTokenEnc, String displayPhone,
@@ -344,16 +344,18 @@ public class WhatsAppNumberService {
         Instant lastEvent = lastEventAt();
         List<Row> visible = rows("");
         if (visible.isEmpty()) {
-            return new StatusView(false, null, null, false, false, null, null, null, lastEvent, List.of());
+            return new StatusView(false, null, null, false, false, null, null, null, lastEvent, false, List.of());
         }
         List<NumberStatus> numbers = visible.stream().map(r -> new NumberStatus(r.label(),
                 r.displayPhone(), r.isDefault(), Boolean.TRUE.equals(r.lastCheckOk()), r.lastCheckAt(),
                 r.lastError() == null ? null : r.lastError().message())).toList();
         Row first = visible.get(0);
-        boolean all = visible.stream().allMatch(r -> Boolean.TRUE.equals(r.lastCheckOk()));
+        // a number Meta has disconnected (plan 23, §7) is never connected, whatever its last check said
+        boolean reconnect = visible.stream().anyMatch(r -> r.disconnectedAt() != null);
+        boolean all = !reconnect && visible.stream().allMatch(r -> Boolean.TRUE.equals(r.lastCheckOk()));
         return new StatusView(all, first.displayPhone(), first.verifiedName(), first.registeredAt() != null,
                 first.subscribedAt() != null, first.lastCheckAt(), first.lastCheckOk(),
-                first.lastError() == null ? null : first.lastError().message(), lastEvent, numbers);
+                first.lastError() == null ? null : first.lastError().message(), lastEvent, reconnect, numbers);
     }
 
     /** When Meta last sent this tenant a WhatsApp event. Called only after an admin or manager check. */
