@@ -3,6 +3,7 @@ package com.kvs.crm.sales.service;
 import com.kvs.crm.auth.service.LeadAccess;
 import com.kvs.crm.auth.service.UserDirectory.UserRef;
 import com.kvs.crm.campaign.service.BroadcastLinks;
+import com.kvs.crm.channel.service.PhoneHistory;
 import com.kvs.crm.channel.service.SendingNumber;
 import com.kvs.crm.web.ApiException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -49,12 +50,15 @@ public class LeadQueryService {
 
     private final JdbcTemplate jdbc;
     private final LeadAccess access;
+    private final PhoneHistory history;
     private final SendingNumber sendingNumber;
     private final BroadcastLinks broadcastLinks;
 
-    public LeadQueryService(JdbcTemplate jdbc, LeadAccess access, SendingNumber sendingNumber, BroadcastLinks broadcastLinks) {
+    public LeadQueryService(JdbcTemplate jdbc, LeadAccess access, SendingNumber sendingNumber, BroadcastLinks broadcastLinks,
+                            PhoneHistory history) {
         this.jdbc = jdbc;
         this.access = access;
+        this.history = history;
         this.sendingNumber = sendingNumber;
         this.broadcastLinks = broadcastLinks;
     }
@@ -137,39 +141,11 @@ public class LeadQueryService {
     }
 
     /** One lead, with its assignment history. A rep who does not own it gets not found. */
-    /** One page of the chats imported from the phone app for this lead's contact (plan 29, §6). Newest first. */
-    public record PhoneHistoryPage(long count, List<Map<String, Object>> items) {
-    }
-
-    /**
-     * Imported phone-app history for the lead's contact, read-only, newest first: 50 at a time. Pass the time of the oldest row
-     * already shown as {@code before} for the next page. A deleted message keeps its place but not its text.
-     */
-    public PhoneHistoryPage phoneHistory(UserRef caller, UUID dealId, Instant before, int limit) {
+    /** The phone-app history band of a lead's contact (plan 29, §6). Read only, newest first, 50 at a time. */
+    public PhoneHistory.Page phoneHistory(UserRef caller, UUID dealId, Instant before, int limit) {
         access.requireView(caller, dealId);
         UUID contactId = jdbc.queryForObject("SELECT contact_id FROM deals WHERE id = ?", UUID.class, dealId);
-        int size = Math.min(Math.max(limit, 1), 50);
-        long count = jdbc.queryForObject("SELECT count(*) FROM wa_history_message WHERE contact_id = ?", Long.class, contactId);
-        List<Map<String, Object>> items = jdbc.query(
-                "SELECT id, direction, sent_at, content_type, "
-                        + "CASE WHEN deleted_at IS NULL THEN content_text END AS content_text, "
-                        + "CASE WHEN deleted_at IS NULL THEN media_id END AS media_id, edited_at, deleted_at "
-                        + "FROM wa_history_message WHERE contact_id = ? AND (?::timestamptz IS NULL OR sent_at < ?::timestamptz) "
-                        + "ORDER BY sent_at DESC LIMIT ?",
-                (rs, i) -> {
-                    Map<String, Object> m = new LinkedHashMap<>();
-                    m.put("id", rs.getObject("id", UUID.class));
-                    m.put("direction", rs.getString("direction"));
-                    m.put("sentAt", rs.getTimestamp("sent_at").toInstant());
-                    m.put("contentType", rs.getString("content_type"));
-                    m.put("contentText", rs.getString("content_text"));
-                    m.put("mediaId", rs.getString("media_id"));
-                    m.put("editedAt", rs.getTimestamp("edited_at") == null ? null : rs.getTimestamp("edited_at").toInstant());
-                    m.put("deletedAt", rs.getTimestamp("deleted_at") == null ? null : rs.getTimestamp("deleted_at").toInstant());
-                    return m;
-                },
-                contactId, before == null ? null : Timestamp.from(before), before == null ? null : Timestamp.from(before), size);
-        return new PhoneHistoryPage(count, items);
+        return history.page(contactId, before, limit);
     }
 
     public Map<String, Object> detail(UserRef caller, UUID dealId, Instant now) {

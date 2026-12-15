@@ -613,6 +613,10 @@ CREATE INDEX IF NOT EXISTS ix_wa_history_contact ON wa_history_message (contact_
 ALTER TABLE whatsapp_config ADD COLUMN IF NOT EXISTS answers_first text NOT NULL DEFAULT 'LEAD_DESK';
 ALTER TABLE whatsapp_config DROP CONSTRAINT IF EXISTS whatsapp_config_answers_first_check;
 ALTER TABLE whatsapp_config ADD CONSTRAINT whatsapp_config_answers_first_check CHECK (answers_first IN ('LEAD_DESK','PHONE_APP'));
+-- Where a contact came from when it is not a message from a customer (plan 29, §6): the phone's address book
+ALTER TABLE contacts ADD COLUMN IF NOT EXISTS origin text
+    CONSTRAINT contacts_origin_check CHECK (origin IS NULL OR origin IN ('PHONE_CONTACTS'));
+
 
 CREATE TABLE settings_audit (
     id          bigserial   PRIMARY KEY,

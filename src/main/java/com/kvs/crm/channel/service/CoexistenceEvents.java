@@ -107,7 +107,7 @@ public class CoexistenceEvents {
     }
 
     private int storeThread(String pnid, String waId, JsonNode messages) {
-        UUID contact = ensureContact(waId, null);
+        UUID contact = ensureContact(waId, null, null);
         List<Object[]> rows = new ArrayList<>();
         for (JsonNode m : messages) {
             String mid = m.path("id").asText("");
@@ -141,7 +141,7 @@ public class CoexistenceEvents {
             if (digits.isEmpty()) {
                 continue;
             }
-            ensureContact(digits, blankToNull(c.path("full_name").asText(null)));
+            ensureContact(digits, blankToNull(c.path("full_name").asText(null)), "PHONE_CONTACTS");
             seen++;
         }
         if (seen > 0) {
@@ -151,11 +151,11 @@ public class CoexistenceEvents {
     }
 
     /** The contact with this phone number, created without consent when it is new. An existing contact is left as it is. */
-    UUID ensureContact(String digits, String name) {
+    UUID ensureContact(String digits, String name, String origin) {
         String tenant = TenantContext.current().orElseThrow(() -> new IllegalStateException("No tenant in context"));
         Timestamp now = Timestamp.from(clock.instant());
-        jdbc.update("INSERT INTO contacts (tenant_id, phone, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?) "
-                + "ON CONFLICT (phone_normalized) WHERE phone_normalized <> '' DO NOTHING", tenant, "+" + digits, name, now, now);
+        jdbc.update("INSERT INTO contacts (tenant_id, phone, name, origin, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?) "
+                + "ON CONFLICT (phone_normalized) WHERE phone_normalized <> '' DO NOTHING", tenant, "+" + digits, name, origin, now, now);
         return jdbc.queryForObject("SELECT id FROM contacts WHERE phone_normalized = ?", UUID.class, digits);
     }
 
@@ -188,7 +188,7 @@ public class CoexistenceEvents {
         if (Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM messages WHERE message_id = ?)", Boolean.class, mid))) {
             return false;
         }
-        UUID contact = ensureContact(to, null);
+        UUID contact = ensureContact(to, null, null);
         Instant sentAt = epoch(m.path("timestamp"));
         String type = contentType(m.path("type").asText("text"));
         String body = "text".equals(type) ? m.path("text").path("body").asText(null) : null;

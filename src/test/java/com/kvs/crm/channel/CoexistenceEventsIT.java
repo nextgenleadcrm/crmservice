@@ -56,6 +56,7 @@ class CoexistenceEventsIT {
     @Autowired WhatsAppCallService calls;
     @Autowired KpiService kpis;
     @Autowired com.kvs.crm.sales.service.LeadQueryService leadQueries;
+    @Autowired com.kvs.crm.contact.service.ContactQueryService contactQueries;
     @Autowired ObjectMapper json;
     @Autowired JdbcTemplate jdbc;
 
@@ -337,6 +338,21 @@ class CoexistenceEventsIT {
         var own = TenantContext.callAs(TENANT, () -> leadQueries.phoneHistory(
                 new UserRef(com.kvs.crm.routing.RoutingFixtures.RAVI, "REP"), deal, null, 50));
         assertThat(own.count()).isZero();
+    }
+
+    @Test
+    void aContactFromThePhoneAddressBookIsMarkedAndItsHistoryShowsOnTheContact() throws Exception {
+        runEvent(stateSync("+" + IMPORTED, "Imported Person"));
+        UUID contact = jdbc.queryForObject("SELECT id FROM acmedata.contacts WHERE phone = ?", UUID.class, "+" + IMPORTED);
+        assertThat(jdbc.queryForObject("SELECT origin FROM acmedata.contacts WHERE id = ?", String.class, contact))
+                .isEqualTo("PHONE_CONTACTS");
+        jdbc.update("INSERT INTO acmedata.wa_history_message (contact_id, phone_number_id, message_id, direction, sent_at, content_text) "
+                + "VALUES (?, ?, ?, 'in', ?, ?)", contact, PNID, "wamid.CX-CH1",
+                java.sql.Timestamp.from(java.time.Instant.parse("2026-12-04T10:00:00Z")), "Hi from the phone");
+
+        var page = TenantContext.callAs(TENANT, () -> contactQueries.phoneHistory(admin(), contact, null, 50));
+        assertThat(page.count()).isEqualTo(1);
+        assertThat(page.items().get(0).get("contentText")).isEqualTo("Hi from the phone");
     }
 
     private UserRef admin() {
