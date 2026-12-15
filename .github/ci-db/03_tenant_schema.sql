@@ -540,6 +540,33 @@ CREATE TABLE whatsapp_config (
 -- Who changed which setting. Field names and outcomes only, never values.
 CREATE UNIQUE INDEX ux_whatsapp_config_default ON whatsapp_config((true)) WHERE is_default;
 
+-- Embedded Signup (docs/plans/23-whatsapp-embedded-signup.md, §3): how each token came, and its expiry and disconnect facts.
+-- token_source MANUAL = typed in Settings (the tenant's own app); EMBEDDED = from the platform app's code exchange.
+ALTER TABLE whatsapp_config ADD COLUMN IF NOT EXISTS business_id text;
+ALTER TABLE whatsapp_config ADD COLUMN IF NOT EXISTS token_source text NOT NULL DEFAULT 'MANUAL';
+ALTER TABLE whatsapp_config DROP CONSTRAINT IF EXISTS whatsapp_config_token_source_check;
+ALTER TABLE whatsapp_config ADD CONSTRAINT whatsapp_config_token_source_check CHECK (token_source IN ('MANUAL','EMBEDDED'));
+ALTER TABLE whatsapp_config ADD COLUMN IF NOT EXISTS token_expires_at timestamptz;   -- null: does not expire, or not known
+ALTER TABLE whatsapp_config ADD COLUMN IF NOT EXISTS token_checked_at timestamptz;
+ALTER TABLE whatsapp_config ADD COLUMN IF NOT EXISTS disconnected_at timestamptz;
+ALTER TABLE whatsapp_config ADD COLUMN IF NOT EXISTS disconnect_reason text;
+
+-- One Embedded Signup attempt. Holds only a hash of the state, never the state, the code, the PIN or a token.
+CREATE TABLE IF NOT EXISTS embedded_signup_session (
+    id               uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
+    state_hash       text        NOT NULL UNIQUE,     -- SHA-256 of the state handed to the browser
+    created_by       uuid        NOT NULL,            -- the admin (no foreign key, like whatsapp_config.updated_by)
+    created_at       timestamptz NOT NULL DEFAULT now(),
+    expires_at       timestamptz NOT NULL,            -- created_at + 10 minutes
+    used_at          timestamptz,                     -- set once, by complete
+    outcome          text CHECK (outcome IN ('CONNECTED','SAVED_WITH_ERROR','REFUSED','CANCELLED','ERROR','EXPIRED')),
+    waba_id          text,
+    phone_number_id  text,
+    meta_session_id  text,                            -- Meta's session_id from an ERROR event, for support
+    last_step        text,                            -- CANCEL's current_step, or our failing step
+    error            jsonb                            -- {step, code, subcode, fbtraceId, message}; never a token or code
+);
+
 CREATE TABLE settings_audit (
     id          bigserial   PRIMARY KEY,
     area        text        NOT NULL,

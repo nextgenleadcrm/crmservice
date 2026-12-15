@@ -9,6 +9,7 @@ import com.kvs.core.tenancy.TenantContext;
 import com.kvs.crm.channel.entity.WebhookEvent;
 import com.kvs.crm.channel.repo.WebhookEventRepository;
 import com.kvs.crm.channel.service.TemplateService;
+import com.kvs.crm.channel.service.WhatsAppAccountUpdates;
 import com.kvs.crm.channel.service.WhatsAppInboundProcessor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -36,7 +37,8 @@ public class WhatsAppInboundJob implements JobHandler {
 
     public WhatsAppInboundJob(WebhookEventRepository events, WhatsAppInboundProcessor processor, ObjectMapper json,
                               JdbcTemplate jdbc, com.kvs.crm.inbox.service.WhatsAppCallService calls,
-                              TemplateService templates) {
+                              TemplateService templates, WhatsAppAccountUpdates accountUpdates) {
+        this.accountUpdates = accountUpdates;
         this.events = events;
         this.processor = processor;
         this.json = json;
@@ -47,6 +49,7 @@ public class WhatsAppInboundJob implements JobHandler {
 
     private final com.kvs.crm.inbox.service.WhatsAppCallService calls;
     private final TemplateService templates;
+    private final WhatsAppAccountUpdates accountUpdates;
 
     @Override
     public String type() {
@@ -76,6 +79,11 @@ public class WhatsAppInboundJob implements JobHandler {
                     if ("message_template_status_update".equals(change.path("field").asText(""))) {
                         // Found by Meta's template id within this tenant's rows, so no other tenant's template matches
                         templates.onWebhook(entry.path("id").asText(""), value);
+                        continue;
+                    }
+                    if ("account_update".equals(change.path("field").asText(""))) {
+                        // Names its WABA, not a phone number: the tenant owns the WABA (checked by the webhook before this job)
+                        accountUpdates.apply(tenantId(), value, entry.path("id").asText(""));
                         continue;
                     }
                     String phoneNumberId = value.path("metadata").path("phone_number_id").asText(null);
@@ -126,6 +134,10 @@ public class WhatsAppInboundJob implements JobHandler {
 
     private static String truncate(String s) {
         return s.length() > 500 ? s.substring(0, 500) : s;
+    }
+
+    private static String tenantId() {
+        return TenantContext.current().orElseThrow(() -> new IllegalStateException("No tenant in context"));
     }
 
     /** True when the current tenant owns this WhatsApp number (common.channel_number). */

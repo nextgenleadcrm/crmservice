@@ -39,6 +39,7 @@ public class WhatsAppWebhookController {
     public static final String PATH = "/api/v1/public/webhooks/whatsapp";
     static final String PROVIDER = "WHATSAPP";
     static final String TEMPLATE_STATUS = "message_template_status_update";
+    static final String ACCOUNT_UPDATE = "account_update";
 
     private final SignatureVerifier signatures;
     private final ChannelNumberRepository numbers;
@@ -71,7 +72,8 @@ public class WhatsAppWebhookController {
     @PostMapping
     public ResponseEntity<Void> receive(@RequestBody byte[] rawBody,
                                         @RequestHeader(value = "X-Hub-Signature-256", required = false) String signature) {
-        // Each tenant has its own Meta app secret: the body is signed by the app of the tenant it is for
+        // Each tenant has its own Meta app secret, and the platform app has one more: a number is accepted only on the signature
+        // of the app its number uses (SignatureVerifier.signedFor, docs/plans/23-whatsapp-embedded-signup.md, §6)
         Set<String> signedBy = signatures.tenantsSigned(rawBody, signature);
         if (signedBy.isEmpty()) {
             return ResponseEntity.status(401).build();
@@ -83,9 +85,9 @@ public class WhatsAppWebhookController {
             return ResponseEntity.badRequest().build();
         }
         for (String tenantId : tenantsFor(root)) {
-            if (!signedBy.contains(tenantId.toLowerCase())) {
-                // Signed by another tenant's app, so it is not accepted for this one. Answered 200 like an unowned number, but not silent.
-                log.warn("WhatsApp event for tenant {} was signed only by tenant(s) {}; dropped", tenantId, signedBy);
+            if (!signedForAll(tenantId, root, signedBy)) {
+                // Signed by an app that is not the one this tenant's number uses. Answered 200 like an unowned number, but not silent.
+                log.warn("WhatsApp event for tenant {} was not signed by the Meta app its number uses (signers {}); dropped", tenantId, signedBy);
                 continue;
             }
             TenantContext.runAs(tenantId, () -> intake.store(PROVIDER, rawBody, WhatsAppInboundJob.TYPE));
@@ -133,13 +135,59 @@ public class WhatsAppWebhookController {
         }
     }
 
-    /** The tenants that own the phone_number_ids in this event. An event for a number we do not own is logged and dropped. */
+    /**
+     * True when every part of the event that belongs to this tenant is signed by the app it uses: a number by the app of its
+     * meta_app, a WABA's template status by the apps of its numbers, and an account_update (always sent by the platform app)
+     * by the platform. Parts of the event for other tenants are not judged here.
+     */
+    private boolean signedForAll(String tenantId, JsonNode root, Set<String> signedBy) {
+        for (JsonNode entry : root.path("entry")) {
+            for (JsonNode change : entry.path("changes")) {
+                String field = change.path("field").asText("");
+                if (ACCOUNT_UPDATE.equals(field)) {
+                    String waba = entry.path("id").asText("");
+                    if (isOwnedBy(templates.tenantForWaba(waba), tenantId) && !signedBy.contains(SignatureVerifier.PLATFORM_SIGNER)) {
+                        return false;
+                    }
+                    continue;
+                }
+                if (TEMPLATE_STATUS.equals(field)) {
+                    String waba = entry.path("id").asText("");
+                    if (isOwnedBy(templates.tenantForWaba(waba), tenantId)) {
+                        for (String metaApp : templates.metaAppsOfWaba(waba)) {
+                            if (!SignatureVerifier.signedFor(metaApp, tenantId, signedBy)) {
+                                return false;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                String phoneNumberId = change.path("value").path("metadata").path("phone_number_id").asText(null);
+                if (phoneNumberId == null) {
+                    continue;
+                }
+                Optional<ChannelNumber> owner = numbers.findById(new ChannelNumberId(PROVIDER, phoneNumberId));
+                if (owner.isPresent() && owner.get().getTenantId().equals(tenantId)
+                        && !SignatureVerifier.signedFor(owner.get().getMetaApp(), tenantId, signedBy)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static boolean isOwnedBy(Optional<String> owner, String tenantId) {
+        return owner.map(tenantId::equals).orElse(false);
+    }
+
+    /** The tenants that own the phone_number_ids (or the WABA of a template status or account update) in this event. An event for a number we do not own is logged and dropped. */
     private Set<String> tenantsFor(JsonNode root) {
         Set<String> tenants = new LinkedHashSet<>();
         for (JsonNode entry : root.path("entry")) {
             for (JsonNode change : entry.path("changes")) {
-                if (TEMPLATE_STATUS.equals(change.path("field").asText(""))) {
-                    // A template status names its WhatsApp Business Account (the entry id), not a phone number
+                String field = change.path("field").asText("");
+                if (TEMPLATE_STATUS.equals(field) || ACCOUNT_UPDATE.equals(field)) {
+                    // A template status or an account update names its WhatsApp Business Account (the entry id), not a phone number
                     templates.tenantForWaba(entry.path("id").asText("")).ifPresent(tenants::add);
                     continue;
                 }
