@@ -54,6 +54,9 @@ public class KpiService {
                         + "FROM deals d JOIN lead_routing lr ON lr.deal_id = d.id WHERE d.created_at BETWEEN ? AND ?",
                 start, end));
 
+        out.put("repliedFromPhoneApp", jdbc.queryForObject(
+                "SELECT count(*) FROM messages WHERE sender_type = 'phone_app' AND created_at BETWEEN ? AND ?", Long.class, start, end));
+
         out.put("load", jdbc.queryForList(
                 "SELECT u.name, COUNT(d.id) AS active, (rp.max_active_leads * rp.weight)::int AS capacity "
                         + "FROM rep_profile rp JOIN common.users u ON u.id = rp.user_id "

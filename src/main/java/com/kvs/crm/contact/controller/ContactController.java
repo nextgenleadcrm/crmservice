@@ -1,5 +1,6 @@
 package com.kvs.crm.contact.controller;
 
+import com.kvs.crm.channel.service.PhoneHistory;
 import com.kvs.crm.contact.service.ContactQueryService;
 import com.kvs.crm.web.CurrentUser;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -37,5 +38,14 @@ public class ContactController {
     @GetMapping("/{id}")
     public Map<String, Object> detail(@PathVariable UUID id, Principal principal) {
         return contacts.detail(currentUser.require(principal), id);
+    }
+
+    /** The phone-app history of a contact, read only, 50 at a time, older with ?before= (plan 29, §6) */
+    @GetMapping("/{id}/phone-history")
+    public PhoneHistory.Page phoneHistory(@PathVariable UUID id,
+                                          @RequestParam(required = false) java.time.Instant before,
+                                          @RequestParam(defaultValue = "50") int limit,
+                                          Principal principal) {
+        return contacts.phoneHistory(currentUser.require(principal), id, before, limit);
     }
 }

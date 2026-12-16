@@ -10,7 +10,8 @@ import org.springframework.context.annotation.FilterType;
 @SpringBootApplication
 @org.springframework.scheduling.annotation.EnableScheduling
 @org.springframework.boot.context.properties.EnableConfigurationProperties({
-        com.kvs.crm.channel.service.WhatsAppApiProperties.class})
+        com.kvs.crm.channel.service.WhatsAppApiProperties.class,
+        com.kvs.crm.channel.service.MetaPlatformApp.class})
 @ComponentScan(
         basePackages = "com.kvs",
         excludeFilters = @ComponentScan.Filter(

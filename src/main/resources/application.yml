@@ -102,6 +102,14 @@ crm:
     host-check: ${CRM_HOST_CHECK:off}
     internal-host: ${CRM_INTERNAL_HOST:crmservice:8100}
     refresh-seconds: ${CRM_DOMAIN_REFRESH_SECONDS:30}
+  # The platform's Meta app for WhatsApp Embedded Signup (docs/plans/23-whatsapp-embedded-signup.md, §1). Operator values, from
+  # the environment only. Blank META_APP_ID, META_ES_CONFIG_ID or META_APP_SECRET turns Connect with Meta off. The secrets
+  # never go in a tenant schema, a response or a log.
+  meta-platform:
+    app-id: ${META_APP_ID:}
+    config-id: ${META_ES_CONFIG_ID:}
+    app-secret: ${META_APP_SECRET:}
+    webhook-verify-token: ${META_WEBHOOK_VERIFY_TOKEN:}
   whatsapp-api:
     # Tokens are saved per number in Settings. The base URL changes only in tests (a fake Meta server).
     graph-version: ${WA_GRAPH_VERSION:v25.0}

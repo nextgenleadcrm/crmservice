@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -597,6 +598,12 @@ public class TemplateService {
         List<String> rows = jdbc.queryForList(
                 "SELECT DISTINCT tenant_id FROM common.channel_number WHERE provider = 'WHATSAPP' AND waba_id = ?", String.class, wabaId);
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+    }
+
+    /** The Meta app (TENANT or PLATFORM) of each number on this WhatsApp Business Account, for checking a status webhook's signer. */
+    public Set<String> metaAppsOfWaba(String wabaId) {
+        return new LinkedHashSet<>(jdbc.queryForList(
+                "SELECT DISTINCT meta_app FROM common.channel_number WHERE provider = 'WHATSAPP' AND waba_id = ?", String.class, wabaId));
     }
 
     // ---- Helpers ----

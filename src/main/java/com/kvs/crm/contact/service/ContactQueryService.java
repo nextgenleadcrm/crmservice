@@ -1,6 +1,7 @@
 package com.kvs.crm.contact.service;
 
 import com.kvs.crm.auth.service.LeadAccess;
+import com.kvs.crm.channel.service.PhoneHistory;
 import com.kvs.crm.auth.service.UserDirectory.UserRef;
 import com.kvs.crm.campaign.service.BroadcastLinks;
 import com.kvs.crm.web.ApiException;
@@ -33,9 +34,12 @@ public class ContactQueryService {
     private final JdbcTemplate jdbc;
     private final LeadAccess access;
     private final BroadcastLinks broadcastLinks;
+    private final PhoneHistory history;
 
-    public ContactQueryService(JdbcTemplate jdbc, LeadAccess access, BroadcastLinks broadcastLinks) {
+    public ContactQueryService(JdbcTemplate jdbc, LeadAccess access, BroadcastLinks broadcastLinks,
+                                PhoneHistory history) {
         this.broadcastLinks = broadcastLinks;
+        this.history = history;
         this.jdbc = jdbc;
         this.access = access;
     }
@@ -100,13 +104,26 @@ public class ContactQueryService {
     }
 
     /** One contact, with its conversations, open leads, template sends and calls at the branches the caller works at. */
+    /** The phone-app history of a contact, for the contact pop-up (plan 29, §6). Same visibility as the contact itself. */
+    public PhoneHistory.Page phoneHistory(UserRef caller, UUID contactId, Instant before, int limit) {
+        access.requireManager(caller);
+        if (!caller.isAdmin()) {
+            Integer visible = jdbc.queryForObject("SELECT count(*) FROM conversations cv WHERE cv.contact_id = ?" + SCOPE_CV,
+                    Integer.class, contactId, caller.id().toString());
+            if (visible == null || visible == 0) {
+                throw ApiException.notFound();
+            }
+        }
+        return history.page(contactId, before, limit);
+    }
+
     public Map<String, Object> detail(UserRef caller, UUID contactId) {
         access.requireManager(caller);
         boolean all = caller.isAdmin();
         Object me = caller.id().toString();
 
         List<Map<String, Object>> rows = jdbc.query(
-                "SELECT id, name, phone, city, language, email, consent_at, opted_out_at, created_at FROM contacts WHERE id = ?",
+                "SELECT id, name, phone, city, language, email, consent_at, opted_out_at, origin, created_at FROM contacts WHERE id = ?",
                 (rs, i) -> {
                     Map<String, Object> m = new LinkedHashMap<>();
                     m.put("id", rs.getObject("id", UUID.class));
@@ -117,6 +134,7 @@ public class ContactQueryService {
                     m.put("email", rs.getString("email"));
                     m.put("consentAt", instant(rs, "consent_at"));
                     m.put("optedOutAt", instant(rs, "opted_out_at"));
+                    m.put("origin", rs.getString("origin"));
                     m.put("createdAt", instant(rs, "created_at"));
                     return m;
                 }, contactId);

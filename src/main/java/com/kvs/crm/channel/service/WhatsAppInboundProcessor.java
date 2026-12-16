@@ -158,7 +158,12 @@ public class WhatsAppInboundProcessor {
         }
         LeadService.Opened opened = leads.open(contact, conversation.getId(), branch, "WHATSAPP", phoneNumberId, source);
         broadcastReply.ifPresent(reply -> broadcasts.credit(reply, opened.deal().getId(), at));
-        if (opened.created()) {
+        // Plan 29, §5: on a number that answers first on the phone app, Lead Desk makes and routes the lead but sends no bot or flow message
+        boolean phoneFirst = phoneAnswersFirst(phoneNumberId);
+        if (opened.created() && phoneFirst) {
+            conversationRepository.flush();
+            routing.route(opened.deal().getId(), Set.of(), "NEW", at);
+        } else if (opened.created()) {
             // A new lead: the bot qualifies it first (it routes when the bot is done), or routes it now if the bot cannot start
             conversationRepository.flush(); // the bot and routing read and write these rows with plain SQL
             // Outside hours, the customer is told when the business opens: by the new-lead flow when it checks the hours
@@ -177,9 +182,21 @@ public class WhatsAppInboundProcessor {
             // A lead that is already open: a reply during a bot session goes to the bot; otherwise nothing happens here.
             // The bot may move the conversation to another branch with plain SQL, so write the entity first.
             conversationRepository.flush();
-            bot.onCustomerReply(contact.getId(), content.replyId(), "text".equals(content.type()) ? content.text() : null, at);
+            if (!phoneFirst) {
+                bot.onCustomerReply(contact.getId(), content.replyId(), "text".equals(content.type()) ? content.text() : null, at);
+            }
         }
         notifyOwner(contact.getId(), conversation.getId());
+    }
+
+    /** True when this coexistence number answers first on the phone app (whatsapp_config.answers_first, plan 29, §5) */
+    private boolean phoneAnswersFirst(String phoneNumberId) {
+        if (phoneNumberId == null) {
+            return false;
+        }
+        Boolean on = jdbc.queryForObject("SELECT coalesce(bool_or(coexistence AND answers_first = 'PHONE_APP'), false) "
+                + "FROM whatsapp_config WHERE phone_number_id = ?", Boolean.class, phoneNumberId);
+        return Boolean.TRUE.equals(on);
     }
 
     /** Tells the lead's owner, and the managers, that the customer wrote. The conversation id is read from the lead, because the bot

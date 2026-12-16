@@ -62,6 +62,11 @@ CREATE TABLE common.channel_number (
     PRIMARY KEY (provider, external_id)
 );
 CREATE INDEX ix_channel_number_waba ON common.channel_number(waba_id) WHERE waba_id IS NOT NULL;
+-- Whose Meta app signs this number's events (docs/plans/23-whatsapp-embedded-signup.md, §3): TENANT = the tenant's own app
+-- (its channel_secret), PLATFORM = the platform app of Embedded Signup (META_APP_SECRET). Existing numbers stay TENANT.
+ALTER TABLE common.channel_number ADD COLUMN IF NOT EXISTS meta_app text NOT NULL DEFAULT 'TENANT';
+ALTER TABLE common.channel_number DROP CONSTRAINT IF EXISTS channel_number_meta_app_check;
+ALTER TABLE common.channel_number ADD CONSTRAINT channel_number_meta_app_check CHECK (meta_app IN ('TENANT','PLATFORM'));
 
 -- Tenant registry read by ms-core (TenancyRoutingFilter / TenantSchemaResolver). Copied from School ERP.
 CREATE TABLE IF NOT EXISTS common.tenant_schemas (

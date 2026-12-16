@@ -68,8 +68,9 @@ import static org.mockito.Mockito.when;
  * starts, because the tenancy startup check refuses a schema-map that names a missing schema.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "kvs.tenancy.schema-map=" + RoutingFixtures.TENANT + "=acmedata,"
-                + TwoTenantIsolationIT.TENANT_B + "=scratchb")
+        properties = {"kvs.tenancy.schema-map=" + RoutingFixtures.TENANT + "=acmedata," + TwoTenantIsolationIT.TENANT_B + "=scratchb",
+                "crm.meta-platform.app-secret=" + TwoTenantIsolationIT.PLATFORM_SECRET,
+                "crm.meta-platform.webhook-verify-token=" + TwoTenantIsolationIT.PLATFORM_VERIFY})
 @ActiveProfiles("test")
 // Its own context (two tenants) is closed after the class: each cached context keeps a connection pool, and Postgres allows 100
 @org.springframework.test.annotation.DirtiesContext(classMode = org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
@@ -86,6 +87,8 @@ class TwoTenantIsolationIT {
     static final String TOKEN_A = "sentinel-token-of-tenant-a-1f2e";
     static final String TOKEN_B = "sentinel-token-of-tenant-b-8a6c";
     static final String WEBHOOK = "/api/v1/public/webhooks/whatsapp";
+    static final String PLATFORM_SECRET = "sentinel-platform-app-secret-5e0d";
+    static final String PLATFORM_VERIFY = "sentinel-platform-verify-token-2b7a";
 
     static {
         createBetaSchema();
@@ -184,6 +187,35 @@ class TwoTenantIsolationIT {
         jdbc.update("DELETE FROM common.platform_setting WHERE name = 'public_url'");
         jdbc.update("DELETE FROM common.users WHERE email LIKE 'new-%@beta.example.test'");
         settings.invalidate();
+    }
+
+    @Test
+    void aPlatformNumberTakesEventsOnlyFromThePlatformAppAndATenantNumberNeverFromIt() throws Exception {
+        saveBoth();
+        jdbc.update("UPDATE common.channel_number SET meta_app = 'PLATFORM' WHERE provider = 'WHATSAPP' AND external_id = ?", PNID_A);
+        byte[] forA = eventFor(PNID_A);
+        byte[] forB = eventFor(PNID_B);
+
+        // A's own app can no longer inject events for its number once it is on the platform app
+        assertThat(post(forA, sign(SECRET_A, forA))).isEqualTo(HttpStatus.OK);
+        assertThat(events("acmedata")).isZero();
+        // The platform app's signature is accepted for A's platform number
+        assertThat(post(forA, sign(PLATFORM_SECRET, forA))).isEqualTo(HttpStatus.OK);
+        assertThat(events("acmedata")).isEqualTo(1);
+        // B's number is still a tenant number: the platform's signature does not open it
+        assertThat(post(forB, sign(PLATFORM_SECRET, forB))).isEqualTo(HttpStatus.OK);
+        assertThat(events("scratchb")).isZero();
+        assertThat(post(forB, sign(SECRET_B, forB))).isEqualTo(HttpStatus.OK);
+        assertThat(events("scratchb")).isEqualTo(1);
+    }
+
+    @Test
+    void theHandshakeAcceptsThePlatformVerifyTokenAsWellAsEachTenantsOwn() {
+        saveBoth();
+        assertThat(rest.getForEntity(WEBHOOK + "?hub.mode=subscribe&hub.verify_token=" + PLATFORM_VERIFY + "&hub.challenge=ch-1", String.class)
+                .getBody()).isEqualTo("ch-1");
+        assertThat(rest.getForEntity(WEBHOOK + "?hub.mode=subscribe&hub.verify_token=wrong-token&hub.challenge=ch-2", String.class)
+                .getStatusCode().value()).isEqualTo(403);
     }
 
     private UUID newUser(String email, String role) {
