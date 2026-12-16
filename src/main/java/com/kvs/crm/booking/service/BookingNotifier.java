@@ -47,9 +47,11 @@ public class BookingNotifier {
     private final TemplateService templates;
     private final JdbcTemplate jdbc;
     private final Clock clock;
+    private final WindowMessages windowMessages;
 
     public BookingNotifier(ContactMessenger messenger, TemplateBindings bindings, TemplateService templates, JdbcTemplate jdbc,
-                           Clock clock) {
+                           Clock clock, WindowMessages windowMessages) {
+        this.windowMessages = windowMessages;
         this.messenger = messenger;
         this.bindings = bindings;
         this.templates = templates;
@@ -80,22 +82,24 @@ public class BookingNotifier {
     public String failure(Use use, Booking booking) {
         String name = templateName(use);
         try {
+            Instant now = clock.instant();
+            // Inside the customer's 24-hour window the message goes as plain text in the tenant's own words (Settings,
+            // WhatsApp, Templates); no template is needed there
+            if (insideWindow(booking.contactId())) {
+                messenger.sendTextRecorded(booking.contactId(), windowMessages.text(use, values(booking)), now);
+                return null;
+            }
+            // Outside it only the approved template is allowed, from the WhatsApp account of the number this customer is messaged from
             Optional<Template> found = messenger.approvedTemplate(booking.contactId(), name);
             if (found.isEmpty()) {
-                return "no approved template named " + name;
+                return "no approved template named " + name + " on the WhatsApp account of the number this customer is messaged from";
             }
             Template template = found.get();
             if (!template.complete()) {
                 return "template " + name + " has no variable sources set";
             }
             Filled filled = templates.fill(template, values(booking));
-            Instant now = clock.instant();
-            // Inside the customer's 24-hour window the same wording goes free-form; outside it only the approved template is allowed
-            if (insideWindow(booking.contactId())) {
-                messenger.sendTextRecorded(booking.contactId(), filled.preview(), now);
-            } else {
-                messenger.sendTemplateRecorded(booking.contactId(), template, filled.params(), filled.preview(), now);
-            }
+            messenger.sendTemplateRecorded(booking.contactId(), template, filled.params(), filled.preview(), now);
             return null;
         } catch (RuntimeException e) {
             String message = e.getMessage() == null || e.getMessage().isBlank() ? e.getClass().getSimpleName() : e.getMessage();

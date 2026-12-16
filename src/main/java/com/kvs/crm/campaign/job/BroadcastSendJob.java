@@ -107,6 +107,8 @@ public class BroadcastSendJob implements JobHandler {
             return; // cancelled, paused or finished since this batch was queued
         }
         String phoneNumberId = found.get(0)[2];
+        // A number that also runs in the WhatsApp Business app is paced slower (plan 29, §7)
+        int rate = coexistence(phoneNumberId) ? Math.min(perSecond, COEXISTENCE_PER_SECOND) : perSecond;
         Optional<Template> template = sendable(found.get(0)[1], phoneNumberId);
         if (template.isEmpty()) {
             broadcasts.pause(id, "The template is no longer approved and enabled for this number", clock.instant());
@@ -117,7 +119,7 @@ public class BroadcastSendJob implements JobHandler {
                         + "WHERE broadcast_id = ? AND status = 'pending' AND sent_at IS NULL ORDER BY created_at, id LIMIT ?",
                 (rs, i) -> new Row(rs.getObject("id", UUID.class), rs.getObject("contact_id", UUID.class), rs.getString("phone"),
                         rs.getString("params")), id, BATCH);
-        long gapNanos = 1_000_000_000L / perSecond;
+        long gapNanos = 1_000_000_000L / rate;
         int done = 0;
         long lastProgress = System.nanoTime();
         for (Row row : rows) {
@@ -246,5 +248,14 @@ public class BroadcastSendJob implements JobHandler {
         } catch (Exception e) {
             return List.of();
         }
+    }
+
+    /** The most messages a second from a coexistence number (plan 29, §7) */
+    static final int COEXISTENCE_PER_SECOND = 20;
+
+    private boolean coexistence(String phoneNumberId) {
+        Boolean on = jdbc.queryForObject("SELECT coalesce(bool_or(coexistence), false) FROM whatsapp_config WHERE phone_number_id = ?",
+                Boolean.class, phoneNumberId);
+        return Boolean.TRUE.equals(on);
     }
 }

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.kvs.core.tenancy.TenantContext;
 import com.kvs.crm.web.PublicUrls;
 import com.kvs.crm.auth.service.UserDirectory.UserRef;
+import com.kvs.crm.channel.service.EmbeddedSignupService;
 import com.kvs.crm.channel.service.MetaCallException;
 import com.kvs.crm.channel.service.BillingSummaryService;
 import com.kvs.crm.channel.service.BillingSwitchService;
@@ -65,7 +66,7 @@ public class WhatsAppSettingsController {
      * tenant's own address (plan 25, PublicUrls.appOrigin): where its people sign in.
      */
     public record Overview(AppView app, NumberView number, String webhookUrl, Instant lastEventAt, String publicOrigin,
-                           String signInAddress) {
+                           String signInAddress, EmbeddedSignupService.Status embeddedSignup) {
     }
 
     private final WhatsAppAppSettingsService app;
@@ -75,12 +76,14 @@ public class WhatsAppSettingsController {
     private final BillingSwitchService billing;
     private final BillingSummaryService billingSummaries;
     private final PublicUrls urls;
+    private final EmbeddedSignupService embeddedSignup;
 
     private final String contextPath;
 
     public WhatsAppSettingsController(WhatsAppAppSettingsService app, WhatsAppNumberService numbers,
                                       SettingsRateLimiter limiter, CurrentUser currentUser, BillingSwitchService billing,
                                       BillingSummaryService billingSummaries, PublicUrls urls,
+                                      EmbeddedSignupService embeddedSignup,
 
                                       @Value("${server.servlet.context-path:}") String contextPath) {
         this.app = app;
@@ -90,6 +93,7 @@ public class WhatsAppSettingsController {
         this.billing = billing;
         this.billingSummaries = billingSummaries;
         this.urls = urls;
+        this.embeddedSignup = embeddedSignup;
 
         this.contextPath = contextPath == null ? "" : contextPath;
     }
@@ -100,7 +104,8 @@ public class WhatsAppSettingsController {
         AppView appView = app.view(caller);
         NumberView number = numbers.view(caller);
         String signIn = TenantContext.current().map(urls::appOrigin).orElse(null);
-        return new Overview(appView, number, webhookUrl(), numbers.lastEventAt(), app.publicOrigin(), signIn);
+        return new Overview(appView, number, webhookUrl(), numbers.lastEventAt(), app.publicOrigin(), signIn,
+                embeddedSignup.status(caller));
     }
 
     @GetMapping("/app")
@@ -152,6 +157,17 @@ public class WhatsAppSettingsController {
         limiter.check(caller.id());
         return numbers.save(caller, new NumberRequest(phoneNumberId, body.wabaId(), body.accessToken(), body.pin(),
                 body.label()));
+    }
+
+    public record AnswersFirstBody(String answersFirst) {
+    }
+
+    /** Who answers first on a number: LEAD_DESK or PHONE_APP (a coexistence number only). Admin only. */
+    @PutMapping("/numbers/{phoneNumberId}/answers-first")
+    public java.util.Map<String, String> answersFirst(@PathVariable String phoneNumberId, @RequestBody AnswersFirstBody body, Principal principal) {
+        UserRef caller = currentUser.require(principal);
+        limiter.check(caller.id());
+        return numbers.setAnswersFirst(caller, phoneNumberId, body.answersFirst());
     }
 
     @PostMapping("/numbers/{phoneNumberId}/test")

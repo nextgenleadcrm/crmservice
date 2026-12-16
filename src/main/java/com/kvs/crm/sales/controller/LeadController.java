@@ -64,6 +64,16 @@ public class LeadController {
         return ResponseEntity.ok(queries.detail(caller, id, clock.instant()));
     }
 
+    /** The phone-app history band of a lead's contact (plan 29, §6): read-only, 50 at a time, older with ?before= */
+    @GetMapping("/{id}/phone-history")
+    public ResponseEntity<Object> phoneHistory(@PathVariable UUID id,
+                                               @RequestParam(required = false) java.time.Instant before,
+                                               @RequestParam(defaultValue = "50") int limit,
+                                               Principal principal) {
+        UserRef caller = currentUser.require(principal);
+        return ResponseEntity.ok(queries.phoneHistory(caller, id, before, limit));
+    }
+
     @PatchMapping("/{id}")
     public ResponseEntity<Object> patch(@PathVariable UUID id, @RequestBody LeadPatch body, Principal principal) {
         UserRef caller = currentUser.require(principal);

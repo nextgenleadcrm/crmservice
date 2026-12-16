@@ -6,6 +6,7 @@ import com.kvs.crm.auth.service.UserDirectory.UserRef;
 import com.kvs.crm.booking.service.AppointmentService;
 import com.kvs.crm.booking.service.AppointmentService.BookRequest;
 import com.kvs.crm.booking.service.AppointmentService.RescheduleRequest;
+import com.kvs.crm.booking.service.WindowMessages;
 import com.kvs.crm.booking.service.AppointmentService.StatusRequest;
 import com.kvs.crm.booking.service.DoctorService;
 import com.kvs.crm.booking.service.DoctorService.Input;
@@ -72,6 +73,7 @@ class BookingIT {
     @Autowired LeadStageService leadStages;
     @Autowired ReminderService reminders;
     @Autowired TemplateBindings bindings;
+    @Autowired WindowMessages windowMessages;
     @Autowired JdbcTemplate jdbc;
 
     /** The WhatsApp client is replaced, so no message reaches Meta. Tests choose whether a send succeeds. */
@@ -111,6 +113,8 @@ class BookingIT {
     private void cleanAll() {
         cleanLeads(jdbc);
         jdbc.update("DELETE FROM " + SCHEMA + ".template_binding");
+        jdbc.update("DELETE FROM " + SCHEMA + ".window_message");
+        jdbc.update("DELETE FROM " + SCHEMA + ".settings_audit WHERE area = 'booking.window_message'");
         jdbc.update("DELETE FROM " + SCHEMA + ".settings_audit WHERE area = 'channel.template_binding'");
         jdbc.update("DELETE FROM " + SCHEMA + ".doctor_time_off WHERE doctor_id IN (SELECT id FROM " + SCHEMA
                 + ".doctor WHERE name LIKE '" + DOCTOR_PREFIX + "%')");
@@ -543,6 +547,110 @@ class BookingIT {
         String type = jdbc.queryForObject("SELECT content_type FROM " + SCHEMA + ".messages "
                 + "WHERE sender_type = 'bot' AND message_id = 'wamid.TEMPLATE1'", String.class);
         assertThat(type).isEqualTo("template");
+    }
+
+    /** The tenant's only number is on another WhatsApp Business Account, which has none of the booking templates */
+    private void onlyANumberOnAnotherAccount() {
+        jdbc.update("DELETE FROM " + SCHEMA + ".whatsapp_config");
+        jdbc.update("INSERT INTO common.channel_number (provider, external_id, tenant_id, label) VALUES ('WHATSAPP', '1000000000000009', ?, 'test') "
+                + "ON CONFLICT DO NOTHING", TENANT);
+        jdbc.update("INSERT INTO " + SCHEMA + ".whatsapp_config (phone_number_id, is_default, waba_id, access_token_enc, updated_by) "
+                + "VALUES ('1000000000000009', true, '200000000000099', 'test-token', ?)", MANAGER);
+    }
+
+    @Test
+    void aNumberOnAnotherAccountStillConfirmsInsideTheWindowWithTheTenantsWording() {
+        onlyANumberOnAnotherAccount();
+        when(whatsapp.sendText(any(), any(), any())).thenReturn("wamid.OTHERWABA1");
+        UUID contact = contact(jdbc, nextPhone(), null);
+        UUID lead = lead(jdbc, contact, null);
+        conversationFor(contact, NOW.minus(Duration.ofMinutes(30)));
+
+        UUID appt = as(() -> appointments.book(MANAGER_USER, new BookRequest(lead, doctor, at(8, 11, 0), null, true)));
+
+        verify(whatsapp).sendText(eq("1000000000000009"), any(), argThat((String text) -> text.contains("booked for")));
+        assertThat(eventTypes(appt)).doesNotContain("NOTIFY_FAILED");
+    }
+
+    @Test
+    void aRescheduleWithNoTemplateAnywhereIsStillSentAsTextInsideTheWindow() {
+        tenantNumber(jdbc, "1000000000000001", true);
+        jdbc.update("DELETE FROM " + SCHEMA + ".whatsapp_template WHERE name = 'rn_appointment_rescheduled'");
+        when(whatsapp.sendText(any(), any(), any())).thenReturn("wamid.MOVED1");
+        UUID contact = contact(jdbc, nextPhone(), null);
+        UUID lead = lead(jdbc, contact, null);
+        conversationFor(contact, NOW.minus(Duration.ofHours(1)));
+        UUID first = as(() -> appointments.book(MANAGER_USER, new BookRequest(lead, doctor, at(8, 11, 0), null, false)));
+
+        UUID moved = as(() -> appointments.reschedule(MANAGER_USER, first, new RescheduleRequest(at(8, 12, 0), true)));
+
+        verify(whatsapp).sendText(any(), any(), argThat((String text) -> text.contains("has been moved to")));
+        assertThat(eventTypes(moved)).doesNotContain("NOTIFY_FAILED");
+    }
+
+    @Test
+    void aRescheduleWithNoTemplateAnywhereFailsOutsideTheWindow() {
+        tenantNumber(jdbc, "1000000000000001", true);
+        jdbc.update("DELETE FROM " + SCHEMA + ".whatsapp_template WHERE name = 'rn_appointment_rescheduled'");
+        UUID contact = contact(jdbc, nextPhone(), null);
+        UUID lead = lead(jdbc, contact, null);
+        conversationFor(contact, NOW.minus(Duration.ofHours(30)));
+        UUID first = as(() -> appointments.book(MANAGER_USER, new BookRequest(lead, doctor, at(8, 11, 0), null, false)));
+
+        UUID moved = as(() -> appointments.reschedule(MANAGER_USER, first, new RescheduleRequest(at(8, 12, 0), true)));
+
+        verify(whatsapp, never()).sendText(any(), any(), any());
+        assertThat(eventTypes(moved)).contains("NOTIFY_FAILED");
+    }
+
+    @Test
+    void insideTheWindowTheTenantsOwnWordingIsSent() {
+        tenantNumber(jdbc, "1000000000000001", true);
+        asRun(() -> windowMessages.save(admin(), "CONFIRMATION", "Namaste {name}! {doctor} sees you on {when}. Ref {ref}."));
+        when(whatsapp.sendText(any(), any(), any())).thenReturn("wamid.OWNWORDS1");
+        UUID contact = contact(jdbc, nextPhone(), null);
+        UUID lead = lead(jdbc, contact, null);
+        conversationFor(contact, NOW.minus(Duration.ofHours(1)));
+
+        UUID appt = as(() -> appointments.book(MANAGER_USER, new BookRequest(lead, doctor, at(8, 11, 0), null, true)));
+
+        verify(whatsapp).sendText(any(), any(), argThat((String text) -> text.startsWith("Namaste Test! ") && !text.contains("{")));
+        verify(whatsapp, never()).sendTemplate(any(), any(), any(), any(), any());
+        assertThat(eventTypes(appt)).doesNotContain("NOTIFY_FAILED");
+    }
+
+    @Test
+    void aWindowMessageWithAnUnknownPlaceholderIsRefusedAndOnlyAdminsSave() {
+        assertThat(codeOf(() -> windowMessages.save(admin(), "RESCHEDULED", "Hi {firstname}, moved to {when}."))).isEqualTo("placeholder_unknown");
+        assertThat(codeOf(() -> windowMessages.save(MANAGER_USER, "RESCHEDULED", "Hi {name}."))).isNotNull();
+        assertThat(codeOf(() -> windowMessages.save(admin(), "NOPE", "Hi {name}."))).isEqualTo("purpose_unknown");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM " + SCHEMA + ".window_message", Integer.class)).isZero();
+    }
+
+    @Test
+    void savingTheDefaultOrBlankGoesBackToTheBuiltInWording() {
+        WindowMessages.Message saved = as(() -> windowMessages.save(admin(), "CANCELLED", "Sorry {name}, cancelled."));
+        assertThat(saved.custom()).isTrue();
+        WindowMessages.Message reset = as(() -> windowMessages.save(admin(), "CANCELLED", "  "));
+        assertThat(reset.custom()).isFalse();
+        assertThat(reset.body()).isEqualTo(reset.defaultBody());
+        WindowMessages.Listing listing = as(() -> windowMessages.list(MANAGER_USER));
+        assertThat(listing.messages()).hasSize(4);
+        assertThat(listing.placeholders()).containsExactly("name", "doctor", "business", "when", "ref");
+    }
+
+    @Test
+    void aNumberOnAnotherAccountCannotSendTheTemplateOutsideTheWindow() {
+        onlyANumberOnAnotherAccount();
+        UUID contact = contact(jdbc, nextPhone(), null);
+        UUID lead = lead(jdbc, contact, null);
+        conversationFor(contact, NOW.minus(Duration.ofHours(30)));
+
+        UUID appt = as(() -> appointments.book(MANAGER_USER, new BookRequest(lead, doctor, at(8, 11, 0), null, true)));
+
+        verify(whatsapp, never()).sendTemplate(any(), any(), any(), any(), any());
+        verify(whatsapp, never()).sendText(any(), any(), any());
+        assertThat(eventTypes(appt)).contains("NOTIFY_FAILED");
     }
 
     /** The same four variables the default confirmation template has: name, doctor, date and time, reference */

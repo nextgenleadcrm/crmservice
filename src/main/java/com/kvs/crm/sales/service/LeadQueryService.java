@@ -3,6 +3,7 @@ package com.kvs.crm.sales.service;
 import com.kvs.crm.auth.service.LeadAccess;
 import com.kvs.crm.auth.service.UserDirectory.UserRef;
 import com.kvs.crm.campaign.service.BroadcastLinks;
+import com.kvs.crm.channel.service.PhoneHistory;
 import com.kvs.crm.channel.service.SendingNumber;
 import com.kvs.crm.web.ApiException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -49,12 +50,15 @@ public class LeadQueryService {
 
     private final JdbcTemplate jdbc;
     private final LeadAccess access;
+    private final PhoneHistory history;
     private final SendingNumber sendingNumber;
     private final BroadcastLinks broadcastLinks;
 
-    public LeadQueryService(JdbcTemplate jdbc, LeadAccess access, SendingNumber sendingNumber, BroadcastLinks broadcastLinks) {
+    public LeadQueryService(JdbcTemplate jdbc, LeadAccess access, SendingNumber sendingNumber, BroadcastLinks broadcastLinks,
+                            PhoneHistory history) {
         this.jdbc = jdbc;
         this.access = access;
+        this.history = history;
         this.sendingNumber = sendingNumber;
         this.broadcastLinks = broadcastLinks;
     }
@@ -137,6 +141,13 @@ public class LeadQueryService {
     }
 
     /** One lead, with its assignment history. A rep who does not own it gets not found. */
+    /** The phone-app history band of a lead's contact (plan 29, §6). Read only, newest first, 50 at a time. */
+    public PhoneHistory.Page phoneHistory(UserRef caller, UUID dealId, Instant before, int limit) {
+        access.requireView(caller, dealId);
+        UUID contactId = jdbc.queryForObject("SELECT contact_id FROM deals WHERE id = ?", UUID.class, dealId);
+        return history.page(contactId, before, limit);
+    }
+
     public Map<String, Object> detail(UserRef caller, UUID dealId, Instant now) {
         access.requireView(caller, dealId);
         List<Map<String, Object>> rows = jdbc.query(ROW_SQL + " WHERE d.id = ?", (rs, i) -> row(rs, now), dealId);
@@ -169,6 +180,7 @@ public class LeadQueryService {
         lead.put("whatsappNumberCount", jdbc.queryForObject("SELECT count(*) FROM whatsapp_config", Integer.class));
         lead.put("replyNumberLabel", null);
         lead.put("replyNumberPhone", null);
+        lead.put("replyNumberCoexistence", false);
         UUID conversationId = (UUID) lead.get("conversationId");
         if (conversationId == null) {
             return;
@@ -179,10 +191,12 @@ public class LeadQueryService {
         } catch (IllegalStateException noNumber) {
             return;
         }
-        jdbc.query("SELECT COALESCE(NULLIF(label, ''), display_phone, phone_number_id) AS label, display_phone FROM whatsapp_config "
-                + "WHERE phone_number_id = ?", rs -> {
+        // A coexistence number also runs in the WhatsApp Business app: Cloud API calls are not offered on it (plan 29, §7)
+        jdbc.query("SELECT COALESCE(NULLIF(label, ''), display_phone, phone_number_id) AS label, display_phone, coexistence "
+                + "FROM whatsapp_config WHERE phone_number_id = ?", rs -> {
             lead.put("replyNumberLabel", rs.getString("label"));
             lead.put("replyNumberPhone", rs.getString("display_phone"));
+            lead.put("replyNumberCoexistence", rs.getBoolean("coexistence"));
         }, number);
     }
 

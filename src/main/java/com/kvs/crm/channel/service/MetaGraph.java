@@ -7,6 +7,7 @@ import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 
 import java.util.HashSet;
@@ -23,7 +24,14 @@ import java.util.function.Supplier;
 @Component
 public class MetaGraph {
 
-    public record NumberInfo(String displayPhone, String verifiedName) {
+    /**
+     * A number as Meta describes it. {@code isOnBizApp} is true while the number is also on the WhatsApp Business app on a phone
+     * (coexistence, plan 29); such a number must never be registered, since that takes it off the phone.
+     */
+    public record NumberInfo(String displayPhone, String verifiedName, boolean isOnBizApp, String platformType) {
+        public NumberInfo(String displayPhone, String verifiedName) {
+            this(displayPhone, verifiedName, false, null);
+        }
     }
 
     private final RestClient rest;
@@ -42,8 +50,10 @@ public class MetaGraph {
     }
 
     public NumberInfo number(String step, String token, String phoneNumberId) {
-        JsonNode body = get(step, token, "/{v}/{id}?fields=display_phone_number,verified_name", version, phoneNumberId);
-        return new NumberInfo(body.path("display_phone_number").asText(""), body.path("verified_name").asText(""));
+        JsonNode body = get(step, token, "/{v}/{id}?fields=display_phone_number,verified_name,is_on_biz_app,platform_type",
+                version, phoneNumberId);
+        return new NumberInfo(body.path("display_phone_number").asText(""), body.path("verified_name").asText(""),
+                body.path("is_on_biz_app").asBoolean(false), body.path("platform_type").asText(null));
     }
 
     /**
@@ -71,6 +81,28 @@ public class MetaGraph {
         return ids;
     }
 
+    /** The numbers of a WABA that are also on the WhatsApp Business app (coexistence, plan 29). Read only. */
+    public Set<String> wabaCoexistenceNumberIds(String step, String token, String wabaId) {
+        JsonNode body = get(step, token, "/{v}/{waba}/phone_numbers?fields=id,is_on_biz_app&limit=100", version, wabaId);
+        Set<String> ids = new HashSet<>();
+        body.path("data").forEach(n -> {
+            if (n.path("is_on_biz_app").asBoolean(false)) {
+                ids.add(n.path("id").asText());
+            }
+        });
+        return ids;
+    }
+
+    /**
+     * Asks Meta to send the number's contacts or its past chats (sync_type "smb_app_state_sync" or "history"), once per number
+     * and kind, within 24 hours of onboarding (plan 29, §2). Returns Meta's request_id, which support needs.
+     */
+    public String smbAppData(String step, String token, String phoneNumberId, String syncType) {
+        JsonNode body = post(step, token, Map.of("messaging_product", "whatsapp", "sync_type", syncType),
+                "/{v}/{id}/smb_app_data", version, phoneNumberId);
+        return body.path("request_id").asText(null);
+    }
+
     public void register(String step, String token, String phoneNumberId, String pin) {
         post(step, token, Map.of("messaging_product", "whatsapp", "pin", pin), "/{v}/{id}/register", version, phoneNumberId);
     }
@@ -84,6 +116,44 @@ public class MetaGraph {
         Set<String> ids = new HashSet<>();
         body.path("data").forEach(n -> ids.add(n.path("whatsapp_business_api_data").path("id").asText()));
         return ids;
+    }
+
+    /**
+     * Exchanges the Embedded Signup code for the business token (plan 23 §2, step 6). The app secret and the code go in the
+     * query, so this call's URL must never reach a log or an exception message: every failure here is a fixed text.
+     */
+    public String exchangeCode(String step, String appId, String appSecret, String code) {
+        JsonNode body = call(step, () -> rest.get()
+                .uri("/{v}/oauth/access_token?client_id={app}&client_secret={secret}&code={code}", version, appId, appSecret, code)
+                .retrieve()
+                .body(JsonNode.class));
+        String token = body.path("access_token").asText("");
+        if (token.isBlank()) {
+            throw new MetaCallException(new MetaError(step, null, null, null, "Meta did not return an access token for the code."));
+        }
+        return token;
+    }
+
+    /**
+     * debug_token for a token the browser handed us (plan 23 §2, step 7). Asked with the app's own token, APP_ID|APP_SECRET, in
+     * the Authorization header. Returns the {@code data} object: is_valid, app_id, expires_at, scopes, granular_scopes.
+     */
+    public JsonNode debugToken(String step, String appId, String appSecret, String inputToken) {
+        JsonNode body = call(step, () -> rest.get()
+                .uri("/{v}/debug_token?input_token={input}", version, inputToken)
+                .header("Authorization", "Bearer " + appId + "|" + appSecret)
+                .retrieve()
+                .body(JsonNode.class));
+        return body.path("data");
+    }
+
+    /** Removes our app's subscription from the WABA, so Meta stops sending its events (plan 23 §4, DELETE number). */
+    public void unsubscribe(String step, String token, String wabaId) {
+        call(step, () -> rest.delete()
+                .uri("/{v}/{waba}/subscribed_apps", version, wabaId)
+                .header("Authorization", "Bearer " + token)
+                .retrieve()
+                .body(JsonNode.class));
     }
 
     // ===== WhatsApp voice calls (plan 11). POST /{phone-number-id}/calls with an action. =====
@@ -264,6 +334,9 @@ public class MetaGraph {
             throw new MetaCallException(parse(step, e.getResponseBodyAsString()));
         } catch (ResourceAccessException e) {
             throw new MetaCallException(new MetaError(step, null, null, null, "Could not reach Meta. Try again in a minute."));
+        } catch (RestClientException e) {
+            // Any other client error may name the URL, and the URL can carry a secret: say nothing of it.
+            throw new MetaCallException(new MetaError(step, null, null, null, "Meta returned an answer this service could not read."));
         }
     }
 

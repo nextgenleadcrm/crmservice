@@ -345,6 +345,7 @@ public class WhatsAppCallService {
     @Transactional
     public void askPermission(UserRef caller, UUID dealId) {
         Target t = target(caller, dealId);
+        refuseOnCoexistence(t.phoneNumberId());
         // The question follows the contact's language, as the bot recorded it (contacts.language: hi, en or null)
         String language = contactLanguage(t.contactId());
         if (!t.windowOpen()) {
@@ -424,6 +425,7 @@ public class WhatsAppCallService {
             throw ApiException.badRequest("sdp_required", "The browser's call offer is missing");
         }
         Target t = target(caller, dealId);
+        refuseOnCoexistence(t.phoneNumberId());
         String id;
         try {
             id = meta.startCall("connect", token(t.phoneNumberId()), t.phoneNumberId(), t.to(), sdpOffer);
@@ -628,5 +630,15 @@ public class WhatsAppCallService {
 
     private static String tenant() {
         return TenantContext.current().orElseThrow(() -> new IllegalStateException("No tenant in context"));
+    }
+
+    /** A number that also runs in the WhatsApp Business app has no calling (plan 29, §7); the Calls features say why */
+    private void refuseOnCoexistence(String phoneNumberId) {
+        Boolean on = jdbc.queryForObject("SELECT coalesce(bool_or(coexistence), false) FROM whatsapp_config WHERE phone_number_id = ?",
+                Boolean.class, phoneNumberId);
+        if (Boolean.TRUE.equals(on)) {
+            throw ApiException.conflict("calling_unavailable_coexistence",
+                    "Calls are not available on a number that also runs in the WhatsApp Business app.");
+        }
     }
 }

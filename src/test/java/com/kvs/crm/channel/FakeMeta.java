@@ -18,7 +18,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
  */
 final class FakeMeta {
 
-    record Call(String method, String path, String body) {
+    /** One call as Meta received it: the query and the Authorization header are kept so a test can check which token was sent. */
+    record Call(String method, String path, String query, String authorization, String body) {
     }
 
     private record Reply(int status, String body) {
@@ -62,7 +63,9 @@ final class FakeMeta {
     private static void handle(HttpExchange exchange) throws IOException {
         String path = exchange.getRequestURI().getPath();
         String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-        CALLS.add(new Call(exchange.getRequestMethod(), path, body));
+        String query = exchange.getRequestURI().getRawQuery();
+        String authorization = exchange.getRequestHeaders().getFirst("Authorization");
+        CALLS.add(new Call(exchange.getRequestMethod(), path, query == null ? "" : query, authorization == null ? "" : authorization, body));
         Reply reply = REPLIES.getOrDefault(exchange.getRequestMethod() + " " + path,
                 new Reply(500, "{\"error\":{\"message\":\"No fake reply for " + path + "\",\"code\":1}}"));
         byte[] out = reply.body().getBytes(StandardCharsets.UTF_8);

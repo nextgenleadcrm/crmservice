@@ -26,4 +26,11 @@ public class ChannelNumber {
     private String tenantId;
 
     private String label;
+
+    /**
+     * Whose Meta app signs this number's events: TENANT (the tenant's own app) or PLATFORM (Embedded Signup's platform app).
+     * The Java default is what a new row gets: an explicit null would override the column default (docs/plans/23, §3).
+     */
+    @Column(name = "meta_app", nullable = false)
+    private String metaApp = "TENANT";
 }
