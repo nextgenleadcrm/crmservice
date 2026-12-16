@@ -664,6 +664,16 @@ CREATE TABLE template_binding (
     updated_at     timestamptz NOT NULL DEFAULT now()
 );
 
+-- ===== the booking messages sent as plain text inside the customer's 24-hour window, in the tenant's own words =====
+-- Settings, WhatsApp, Templates. A purpose with no row uses the built-in wording (WindowMessages). Placeholders in braces:
+-- {name}, {doctor}, {business}, {when}, {ref}. Outside the window only the approved template is sent (template_binding).
+CREATE TABLE window_message (
+    purpose     text        PRIMARY KEY CHECK (purpose IN ('CONFIRMATION', 'RESCHEDULED', 'REMINDER', 'CANCELLED')),
+    body        text        NOT NULL CHECK (char_length(body) BETWEEN 1 AND 1024),
+    updated_by  uuid        NOT NULL,
+    updated_at  timestamptz NOT NULL DEFAULT now()
+);
+
 -- ===== channel settings: the tenant's Exotel ExoPhones (not tied to a branch; the URL secret is in channel_secret above) =====
 CREATE TABLE exotel_config (
     id                                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
