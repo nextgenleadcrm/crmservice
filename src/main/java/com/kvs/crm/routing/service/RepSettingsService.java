@@ -59,7 +59,8 @@ public class RepSettingsService {
         access.requireManager(caller);
         List<Map<String, Object>> profile = jdbc.queryForList(
                 "SELECT u.name, u.phone_e164 AS phone, p.status, p.max_active_leads, p.max_new_per_hour, p.weight "
-                        + "FROM rep_profile p JOIN common.users u ON u.id = p.user_id WHERE p.user_id = ?", userId);
+                        + "FROM rep_profile p JOIN common.users u ON u.id = p.user_id WHERE p.user_id = ? AND u.tenant_id = ?",
+                userId, tenant());
         if (profile.isEmpty()) {
             throw ApiException.notFound();
         }
@@ -162,7 +163,9 @@ public class RepSettingsService {
     }
 
     private void requireRep(UUID userId) {
-        Long n = jdbc.queryForObject("SELECT count(*) FROM rep_profile WHERE user_id = ?", Long.class, userId);
+        // The rep must also be this tenant's user: a rep_profile row can outlive a user's move to another tenant
+        Long n = jdbc.queryForObject("SELECT count(*) FROM rep_profile p JOIN common.users u ON u.id = p.user_id "
+                + "WHERE p.user_id = ? AND u.tenant_id = ?", Long.class, userId, tenant());
         if (n == null || n == 0) {
             throw ApiException.notFound();
         }

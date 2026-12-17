@@ -1,5 +1,6 @@
 package com.kvs.crm.routing.service;
 
+import com.kvs.core.tenancy.TenantContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
@@ -55,7 +56,9 @@ public class LoadCalculator {
                         + "(SELECT count(*) FROM deals d WHERE d.assigned_to = p.user_id AND d.status = 'open') AS active_leads, "
                         + "(SELECT count(*) FROM assignment a WHERE a.to_user_id = p.user_id AND a.reason <> 'STICKY' AND a.created_at > ?) AS new_last_hour "
                         + "FROM rep_profile p JOIN common.users u ON u.id = p.user_id "
-                        + "WHERE p.status = 'ONLINE' AND u.active AND u.role = 'REP' "
+                        // common.users holds every tenant's users: a rep_profile row left behind for a user who now belongs to
+                        // another tenant must never put that user in this tenant's pool
+                        + "WHERE p.status = 'ONLINE' AND u.active AND u.role = 'REP' AND u.tenant_id = ? "
                         + "AND (CAST(? AS uuid) IS NULL OR EXISTS (SELECT 1 FROM user_branch ub "
                         + "WHERE ub.user_id = p.user_id AND ub.branch_id = CAST(? AS uuid)))",
                 (rs, i) -> new Base(
@@ -66,7 +69,7 @@ public class LoadCalculator {
                         rs.getTimestamp("last_assigned_at") == null ? null : rs.getTimestamp("last_assigned_at").toInstant(),
                         rs.getInt("active_leads"),
                         rs.getInt("new_last_hour")),
-                Timestamp.from(now.minus(Duration.ofHours(1))),
+                Timestamp.from(now.minus(Duration.ofHours(1))), tenant(),
                 branchId == null ? null : branchId.toString(), branchId == null ? null : branchId.toString());
 
         List<RepLoad> loads = new ArrayList<>();
@@ -76,6 +79,10 @@ public class LoadCalculator {
                     inShift.contains(b.userId())));
         }
         return loads;
+    }
+
+    private static String tenant() {
+        return TenantContext.current().orElseThrow(() -> new IllegalStateException("No tenant in context"));
     }
 
     private record Base(UUID userId, int maxActive, int maxNewPerHour, BigDecimal weight, Instant lastAssignedAt,
