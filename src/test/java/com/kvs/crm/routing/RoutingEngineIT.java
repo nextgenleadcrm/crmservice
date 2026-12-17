@@ -124,6 +124,36 @@ class RoutingEngineIT {
         assertThat(result.reason()).isEqualTo("NEW");
     }
 
+    /**
+     * A rep_profile row left in this schema for a user who now belongs to another tenant (seen in the local wacrm data,
+     * 17 Dec 2026) must never put that user in this tenant's pool, however idle and online they are.
+     */
+    @Test
+    void case8b_aUserOfAnotherTenantIsNeverInThePool() {
+        setAllReps(jdbc, "OFFLINE", 30, 8, "1.00");
+        UUID outsider = jdbc.queryForObject("INSERT INTO common.users (tenant_id, name, email, password_hash, role) "
+                + "VALUES ('othertenant', 'Other Rep', 'new-routing-outsider@other.example.test', 'not-a-real-hash', 'REP') "
+                + "RETURNING id", UUID.class);
+        try {
+            jdbc.update("INSERT INTO " + SCHEMA + ".rep_profile (user_id, tenant_id, status) VALUES (?, ?, 'ONLINE')", outsider, TENANT);
+            jdbc.update("INSERT INTO " + SCHEMA + ".user_branch (user_id, branch_id, tenant_id) VALUES (?, ?, ?)",
+                    outsider, MAIN_BRANCH, TENANT);
+            jdbc.update("INSERT INTO " + SCHEMA + ".rep_shift (tenant_id, user_id, day_of_week, start_time, end_time) "
+                    + "VALUES (?, ?, 1, '00:00', '23:59')", TENANT, outsider);
+            UUID lead = newLead(jdbc, null, null);
+
+            RoutingResult result = route(lead, Set.of(), "NEW", MON_11);
+
+            assertThat(result.isQueued()).isTrue();
+            assertThat(ownerOf(lead)).isNull();
+        } finally {
+            jdbc.update("DELETE FROM " + SCHEMA + ".rep_shift WHERE user_id = ?", outsider);
+            jdbc.update("DELETE FROM " + SCHEMA + ".user_branch WHERE user_id = ?", outsider);
+            jdbc.update("DELETE FROM " + SCHEMA + ".rep_profile WHERE user_id = ?", outsider);
+            jdbc.update("DELETE FROM common.users WHERE id = ?", outsider);
+        }
+    }
+
     @Test
     void case8_allRepsOfflineQueuesTheLead() {
         setAllReps(jdbc, "OFFLINE", 30, 8, "1.00");

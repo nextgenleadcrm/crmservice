@@ -42,7 +42,7 @@ public class AuthService {
     }
 
     /** The web app's themes (docs/plans/13-themes.md). "system" follows the device. */
-    public static final Set<String> THEMES = Set.of("system", "indigo", "teal", "cosmic-light");
+    public static final Set<String> THEMES = Set.of("system", "teal", "cosmic-light", "raghavan");
 
     private static final String COLUMNS = "id, name, email, role, tenant_id, password_hash, active, photo_key IS NOT NULL AS has_photo, "
             + "must_change_password, temp_password_expires_at, token_version, theme, "

@@ -30,7 +30,7 @@ CREATE TABLE common.users (
     token_version             int         NOT NULL DEFAULT 0,      -- a reset or deactivation bumps it: older tokens are refused
     last_login_at             timestamptz,
     theme                     varchar(20) NOT NULL DEFAULT 'system'  -- the web app's look (docs/plans/13-themes.md)
-                              CHECK (theme IN ('system','indigo','teal','cosmic-light')),
+                              CHECK (theme IN ('system','teal','cosmic-light','raghavan')),
     created_at     timestamptz  NOT NULL DEFAULT now()
 );
 

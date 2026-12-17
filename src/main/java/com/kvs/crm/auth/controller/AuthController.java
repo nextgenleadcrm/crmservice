@@ -94,7 +94,7 @@ public class AuthController {
     public record ThemeRequest(String theme) {
     }
 
-    /** Your own theme (docs/plans/13-themes.md): system, indigo, teal or forest */
+    /** Your own theme (docs/plans/13-themes.md): system (the default, Raghavan), teal, cosmic-light or raghavan */
     @PutMapping("/theme")
     public ResponseEntity<Void> theme(@RequestBody ThemeRequest body, Principal principal) {
         auth.setTheme(currentUser.require(principal), body == null ? null : body.theme());

@@ -65,6 +65,10 @@ class UserThemeIT {
         ResponseEntity<String> saved = call(HttpMethod.PUT, "/api/v1/auth/theme", token, "{\"theme\":\"cosmic-light\"}");
         assertThat(saved.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
         assertThat(call(HttpMethod.GET, "/api/v1/auth/me", token, null).getBody()).contains("\"theme\":\"cosmic-light\"");
+
+        // The Raghavan brand theme (docs/brand/raghavan-brand-guide.md), allowed by the users_theme_check of release 2.13
+        assertThat(call(HttpMethod.PUT, "/api/v1/auth/theme", token, "{\"theme\":\"raghavan\"}").getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+        assertThat(call(HttpMethod.GET, "/api/v1/auth/me", token, null).getBody()).contains("\"theme\":\"raghavan\"");
     }
 
     @Test
@@ -75,6 +79,8 @@ class UserThemeIT {
         ResponseEntity<String> refused = call(HttpMethod.PUT, "/api/v1/auth/theme", token, "{\"theme\":\"night\"}");
         assertThat(refused.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(refused.getBody()).contains("unknown_theme");
+        // Indigo is removed (16 Dec 2026): it is refused like any unknown theme
+        assertThat(call(HttpMethod.PUT, "/api/v1/auth/theme", token, "{\"theme\":\"indigo\"}").getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(jdbc.queryForObject("SELECT theme FROM common.users WHERE id = ?", String.class, added.userId())).isEqualTo("system");
     }
 
