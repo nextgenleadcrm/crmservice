@@ -10,23 +10,22 @@ import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.Map;
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
-/** Limits how many paid model calls one user can start in a minute. In memory, which is right for one replica. */
+/** Limits how many paid model calls one user, or one tenant, can start in a minute. The key says who and for what. In memory, which is right for one replica. */
 @Component
 public class AiRateLimiter {
 
     private final Clock clock;
-    private final Map<UUID, Deque<Instant>> recent = new ConcurrentHashMap<>();
+    private final Map<String, Deque<Instant>> recent = new ConcurrentHashMap<>();
 
     public AiRateLimiter(Clock clock) {
         this.clock = clock;
     }
 
-    public void check(UUID user, int perMinute) {
+    public void check(String key, int perMinute) {
         Instant now = clock.instant();
-        Deque<Instant> times = recent.computeIfAbsent(user, k -> new ArrayDeque<>());
+        Deque<Instant> times = recent.computeIfAbsent(key, k -> new ArrayDeque<>());
         synchronized (times) {
             Instant cutoff = now.minus(Duration.ofMinutes(1));
             while (!times.isEmpty() && times.peekFirst().isBefore(cutoff)) {

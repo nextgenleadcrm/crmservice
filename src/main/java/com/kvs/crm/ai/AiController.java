@@ -5,6 +5,7 @@ import com.kvs.crm.ai.config.AiConfigService.ConfigView;
 import com.kvs.crm.ai.config.AiConfigService.SaveRequest;
 import com.kvs.crm.ai.config.AiConfigService.TestRequest;
 import com.kvs.crm.ai.config.AiConfigService.TestResult;
+import com.kvs.crm.ai.usage.AiUsageService;
 import com.kvs.crm.auth.service.UserDirectory.UserRef;
 import com.kvs.crm.channel.service.SettingsRateLimiter;
 import com.kvs.crm.web.CurrentUser;
@@ -15,21 +16,24 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.security.Principal;
 
-/** The setup of the AI agent. Admins change it and managers read it; AiConfigService checks that. */
+/** The setup of the AI agent and its usage. Admins change the setup and managers read it; only admins see the usage. */
 @RestController
 @RequestMapping("/api/v1/ai")
 public class AiController {
 
     private final AiConfigService config;
+    private final AiUsageService usage;
     private final SettingsRateLimiter limiter;
     private final CurrentUser currentUser;
 
-    public AiController(AiConfigService config, SettingsRateLimiter limiter, CurrentUser currentUser) {
+    public AiController(AiConfigService config, AiUsageService usage, SettingsRateLimiter limiter, CurrentUser currentUser) {
         this.config = config;
+        this.usage = usage;
         this.limiter = limiter;
         this.currentUser = currentUser;
     }
@@ -57,5 +61,10 @@ public class AiController {
         UserRef caller = currentUser.require(principal);
         limiter.check(caller.id());
         return config.test(caller, body);
+    }
+
+    @GetMapping("/usage")
+    public AiUsageService.Summary usage(@RequestParam(defaultValue = "30") int days, Principal principal) {
+        return usage.summary(currentUser.require(principal), days);
     }
 }

@@ -1023,10 +1023,30 @@ CREATE TABLE IF NOT EXISTS ai_config (
     disclosure_text_hi   text         CONSTRAINT ai_config_disclosure_hi_check CHECK (char_length(disclosure_text_hi) <= 500),
     emergency_text_en    text         CONSTRAINT ai_config_emergency_en_check CHECK (char_length(emergency_text_en) <= 500),
     emergency_text_hi    text         CONSTRAINT ai_config_emergency_hi_check CHECK (char_length(emergency_text_hi) <= 500),
-    enabled              boolean      NOT NULL DEFAULT false, -- drafts for reps (phase 2); nothing reads it before then
+    enabled              boolean      NOT NULL DEFAULT false, -- the agent may see patients' messages: drafts for reps; needs india_confirmed_at
     auto_reply           boolean      NOT NULL DEFAULT false, -- phase 4
     max_replies_per_lead int          NOT NULL DEFAULT 3 CONSTRAINT ai_config_max_replies_check CHECK (max_replies_per_lead BETWEEN 1 AND 10),
     daily_token_cap      int          CONSTRAINT ai_config_token_cap_check CHECK (daily_token_cap IS NULL OR daily_token_cap > 0),
     updated_by           uuid         NOT NULL,
     updated_at           timestamptz  NOT NULL DEFAULT now()
 );
+
+-- One row per model call: counts only, never a message, a name or a phone number
+CREATE TABLE IF NOT EXISTS ai_usage_log (
+    id                  bigserial    PRIMARY KEY,
+    mode                text         NOT NULL CONSTRAINT ai_usage_log_mode_check
+                        CHECK (mode IN ('TEST_KEY', 'PLAYGROUND', 'DRAFT', 'AUTO_REPLY', 'FLOW_STEP')),
+    outcome             text         NOT NULL CONSTRAINT ai_usage_log_outcome_check
+                        CHECK (outcome IN ('REPLIED', 'HANDOFF', 'EMERGENCY', 'REFUSED', 'UNUSABLE', 'STALE', 'ERROR')),
+    provider            text         NOT NULL,
+    model               text         NOT NULL,
+    deal_id             uuid,                                 -- no foreign key: the numbers outlive the lead
+    user_id             uuid,                                 -- who pressed Draft, used the Playground or tested the key
+    input_tokens        bigint       NOT NULL DEFAULT 0,      -- without the cached ones
+    output_tokens       bigint       NOT NULL DEFAULT 0,
+    cache_write_tokens  bigint       NOT NULL DEFAULT 0,
+    cache_read_tokens   bigint       NOT NULL DEFAULT 0,
+    latency_ms          int          NOT NULL,
+    created_at          timestamptz  NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ix_ai_usage_log_created ON ai_usage_log (created_at);

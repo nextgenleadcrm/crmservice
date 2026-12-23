@@ -63,6 +63,7 @@ class AiAgentsIT {
     @AfterEach
     void clean() {
         jdbc.update("DELETE FROM acmedata.ai_config");
+        jdbc.update("DELETE FROM acmedata.ai_usage_log");
         jdbc.update("DELETE FROM acmedata.settings_audit WHERE area = 'ai'");
         limiter.reset();
         aiLimiter.reset();

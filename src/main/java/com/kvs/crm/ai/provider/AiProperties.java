@@ -9,6 +9,9 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 @ConfigurationProperties("crm.ai")
 public record AiProperties(@DefaultValue("30") int timeoutSeconds,
                            @DefaultValue("20") int playgroundPerMinute,
+                           @DefaultValue("10") int draftPerMinute,
+                           @DefaultValue("60") int draftPerTenantPerMinute,
+                           @DefaultValue("20") int contextMessages,
                            @DefaultValue("false") boolean allowPrivateBaseUrl,
                            String anthropicBaseUrl) {
 }

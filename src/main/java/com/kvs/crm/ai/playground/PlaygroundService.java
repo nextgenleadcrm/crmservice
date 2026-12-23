@@ -4,19 +4,18 @@ import com.kvs.crm.ai.config.AiConfigService;
 import com.kvs.crm.ai.config.AiConfigService.Ready;
 import com.kvs.crm.ai.config.AiRateLimiter;
 import com.kvs.crm.ai.prompt.AgentAnswer;
-import com.kvs.crm.ai.prompt.AnswerReader;
 import com.kvs.crm.ai.prompt.PromptBuilder;
 import com.kvs.crm.ai.prompt.PromptBuilder.Situation;
-import com.kvs.crm.ai.provider.AiCallException;
-import com.kvs.crm.ai.provider.AiGateway;
 import com.kvs.crm.ai.provider.AiPrompt.Role;
 import com.kvs.crm.ai.provider.AiPrompt.Turn;
 import com.kvs.crm.ai.provider.AiProperties;
+import com.kvs.crm.ai.usage.AgentRunner;
+import com.kvs.crm.ai.usage.AiUsageLog.Call;
+import com.kvs.crm.ai.usage.AiUsageLog.Mode;
 import com.kvs.crm.auth.service.LeadAccess;
 import com.kvs.crm.auth.service.UserDirectory.UserRef;
 import com.kvs.crm.routing.service.BusinessHours;
 import com.kvs.crm.web.ApiException;
-import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -27,7 +26,7 @@ import java.util.UUID;
 
 /**
  * The Playground: staff write as a customer and see what the agent would do. It uses the same prompt and checks the real agent
- * will, sends nothing on WhatsApp and stores nothing. It works before the India confirmation, since staff type the text.
+ * will, sends nothing on WhatsApp and stores only the usage counts. It works before the India confirmation, since staff type the text.
  */
 @Service
 public class PlaygroundService {
@@ -54,8 +53,7 @@ public class PlaygroundService {
     }
 
     private final AiConfigService config;
-    private final AiGateway gateway;
-    private final AnswerReader reader;
+    private final AgentRunner agent;
     private final AiRateLimiter limiter;
     private final AiProperties props;
     private final LeadAccess access;
@@ -63,11 +61,10 @@ public class PlaygroundService {
     private final JdbcTemplate jdbc;
     private final Clock clock;
 
-    public PlaygroundService(AiConfigService config, AiGateway gateway, AnswerReader reader, AiRateLimiter limiter, AiProperties props,
+    public PlaygroundService(AiConfigService config, AgentRunner agent, AiRateLimiter limiter, AiProperties props,
                              LeadAccess access, BusinessHours hours, JdbcTemplate jdbc, Clock clock) {
         this.config = config;
-        this.gateway = gateway;
-        this.reader = reader;
+        this.agent = agent;
         this.limiter = limiter;
         this.props = props;
         this.access = access;
@@ -82,21 +79,15 @@ public class PlaygroundService {
         List<Turn> turns = turns(request.messages());
         String branch = request.branchId() == null ? null : branchName(request.branchId());
         Ready ready = config.requireReady();
-        limiter.check(caller.id(), props.playgroundPerMinute());
+        limiter.check("playground:" + caller.id(), props.playgroundPerMinute());
 
         Instant now = clock.instant();
         BusinessHours.Week week = hours.week();
         Situation situation = new Situation(branch, week.isOpen(now), week.describeOpening(now), List.of());
         boolean firstReply = turns.stream().noneMatch(t -> t.role() == Role.AGENT);
-        try {
-            AgentAnswer answer = reader.read(
-                    gateway.generate(ready.connection(), PromptBuilder.build(ready.businessContext(), situation, turns)),
-                    ready.texts(), firstReply);
-            return new ChatAnswer(answer.action().name(), answer.reply(), answer.reason(), answer.language(), answer.outcome().name());
-        } catch (AiCallException e) {
-            // Never 401: the web app would take it for its own sign-in having ended
-            throw new ApiException(HttpStatus.BAD_GATEWAY, e.code().id(), e.code().text());
-        }
+        AgentAnswer answer = agent.ask(new Call(Mode.PLAYGROUND, caller.id(), null), ready,
+                PromptBuilder.build(ready.businessContext(), situation, turns), firstReply);
+        return new ChatAnswer(answer.action().name(), answer.reply(), answer.reason(), answer.language(), answer.outcome().name());
     }
 
     private static List<Turn> turns(List<ChatMessage> messages) {

@@ -12,7 +12,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /** Which routes may be confirmed as processing in India, and which addresses a tenant may name */
 class AiRouteTest {
 
-    static final BaseUrlGuard GUARD = new BaseUrlGuard(new AiProperties(30, 20, false, null));
+    static final BaseUrlGuard GUARD = new BaseUrlGuard(new AiProperties(30, 20, 10, 60, 20, false, null));
 
     @Test
     void onlyTheDocumentedRoutesCountAsIndia() {

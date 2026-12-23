@@ -11,6 +11,8 @@ import com.kvs.crm.ai.provider.AiPrompt.Turn;
 import com.kvs.crm.ai.provider.AiProviderKind;
 import com.kvs.crm.ai.provider.AiProviderKind.IndiaRoute;
 import com.kvs.crm.ai.provider.BaseUrlGuard;
+import com.kvs.crm.ai.provider.AiRawAnswer;
+import com.kvs.crm.ai.usage.AiUsageLog;
 import com.kvs.crm.auth.service.LeadAccess;
 import com.kvs.crm.auth.service.UserDirectory.UserRef;
 import com.kvs.crm.channel.service.SecretCipher;
@@ -31,7 +33,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * The tenant's AI setup (plan 21, phase 1): one row in its own ai_config. Admins change it; managers read it. The key is
+ * The tenant's AI setup (plan 21): one row in its own ai_config. Admins change it; managers read it. The key is
  * encrypted and never returned. It goes only to the route it was saved for: a new provider or base URL needs its key typed
  * again, so nobody can send a saved key to an address of their own.
  */
@@ -43,13 +45,13 @@ public class AiConfigService {
     private static final int TEXT_MAX = 500;
     private static final List<String> EFFORTS = List.of("low", "medium", "high");
 
-    /** What an admin sends. A blank key keeps the saved one. indiaConfirmed null keeps what is saved. toString shows no key. */
-    public record SaveRequest(String provider, String baseUrl, String model, String effort, String apiKey, Boolean indiaConfirmed,
+    /** What an admin sends. A blank key keeps the saved one. indiaConfirmed and enabled null keep what is saved. toString shows no key. */
+    public record SaveRequest(String provider, String baseUrl, String model, String effort, String apiKey, Boolean indiaConfirmed, Boolean enabled,
                               String businessContext, String disclosureEn, String disclosureHi, String emergencyEn, String emergencyHi) {
         @Override
         public String toString() {
             return "SaveRequest[provider=" + provider + ", baseUrl=" + baseUrl + ", model=" + model + ", effort=" + effort
-                    + ", apiKey=***, indiaConfirmed=" + indiaConfirmed + "]";
+                    + ", apiKey=***, indiaConfirmed=" + indiaConfirmed + ", enabled=" + enabled + "]";
         }
     }
 
@@ -69,17 +71,17 @@ public class AiConfigService {
 
     /** The setup without the key. The four texts are null where the built-in one is used. */
     public record ConfigView(boolean configured, boolean encryptionReady, String provider, String baseUrl, String model, String effort,
-                             boolean hasKey, boolean keyUsable, String indiaRoute, Instant indiaConfirmedAt, String indiaConfirmedBy,
+                             boolean hasKey, boolean keyUsable, String indiaRoute, Instant indiaConfirmedAt, String indiaConfirmedBy, boolean enabled,
                              String businessContext, String disclosureEn, String disclosureHi, String emergencyEn, String emergencyHi,
                              AgentTexts defaultTexts, List<ProviderView> providers, Instant updatedAt, String updatedBy) {
     }
 
     /** What a model call needs */
-    public record Ready(AiConnection connection, String businessContext, AgentTexts texts, boolean indiaConfirmed) {
+    public record Ready(AiConnection connection, String businessContext, AgentTexts texts, boolean indiaConfirmed, boolean enabled) {
     }
 
     private record Row(AiProviderKind provider, String baseUrl, String model, String effort, String keyEnc, UUID indiaBy, Instant indiaAt,
-                       String indiaByName, String context, String disclosureEn, String disclosureHi, String emergencyEn, String emergencyHi,
+                       String indiaByName, boolean enabled, String context, String disclosureEn, String disclosureHi, String emergencyEn, String emergencyHi,
                        Instant updatedAt, String updatedByName) {
     }
 
@@ -91,14 +93,17 @@ public class AiConfigService {
     private final LeadAccess access;
     private final AiGateway gateway;
     private final BaseUrlGuard urls;
+    private final AiUsageLog usage;
     private final Clock clock;
 
-    public AiConfigService(JdbcTemplate jdbc, SecretCipher cipher, LeadAccess access, AiGateway gateway, BaseUrlGuard urls, Clock clock) {
+    public AiConfigService(JdbcTemplate jdbc, SecretCipher cipher, LeadAccess access, AiGateway gateway, BaseUrlGuard urls, AiUsageLog usage,
+                           Clock clock) {
         this.jdbc = jdbc;
         this.cipher = cipher;
         this.access = access;
         this.gateway = gateway;
         this.urls = urls;
+        this.usage = usage;
         this.clock = clock;
     }
 
@@ -143,18 +148,23 @@ public class AiConfigService {
             indiaBy = caller.id();
             indiaAt = clock.instant();
         }
+        // On means that patients' messages go to the provider, so it needs the confirmation; losing that switches it off
+        if (Boolean.TRUE.equals(request.enabled()) && indiaAt == null) {
+            throw ApiException.badRequest("india_not_confirmed", "Confirm first that this provider processes the data in India.");
+        }
+        boolean enabled = indiaAt != null && (request.enabled() == null ? old != null && old.enabled() : request.enabled());
 
-        jdbc.update("INSERT INTO ai_config (tenant_id, provider, base_url, model, effort, api_key_enc, india_confirmed_by, india_confirmed_at, "
+        jdbc.update("INSERT INTO ai_config (tenant_id, provider, base_url, model, effort, api_key_enc, india_confirmed_by, india_confirmed_at, enabled, "
                         + "business_context, disclosure_text_en, disclosure_text_hi, emergency_text_en, emergency_text_hi, updated_by, updated_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                         + "ON CONFLICT (tenant_id) DO UPDATE SET provider = EXCLUDED.provider, base_url = EXCLUDED.base_url, model = EXCLUDED.model, "
                         + "effort = EXCLUDED.effort, api_key_enc = EXCLUDED.api_key_enc, india_confirmed_by = EXCLUDED.india_confirmed_by, "
-                        + "india_confirmed_at = EXCLUDED.india_confirmed_at, business_context = EXCLUDED.business_context, "
+                        + "india_confirmed_at = EXCLUDED.india_confirmed_at, enabled = EXCLUDED.enabled, business_context = EXCLUDED.business_context, "
                         + "disclosure_text_en = EXCLUDED.disclosure_text_en, disclosure_text_hi = EXCLUDED.disclosure_text_hi, "
                         + "emergency_text_en = EXCLUDED.emergency_text_en, emergency_text_hi = EXCLUDED.emergency_text_hi, "
                         + "updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at",
                 tenant(), route.provider().name(), route.baseUrl(), route.model(), effort, keyEnc, indiaBy,
-                indiaAt == null ? null : Timestamp.from(indiaAt), context, disclosureEn, disclosureHi, emergencyEn, emergencyHi,
+                indiaAt == null ? null : Timestamp.from(indiaAt), enabled, context, disclosureEn, disclosureHi, emergencyEn, emergencyHi,
                 caller.id(), Timestamp.from(clock.instant()));
 
         List<String> changed = new ArrayList<>();
@@ -172,6 +182,9 @@ public class AiConfigService {
         }
         if ((old == null || old.indiaAt() == null) != (indiaAt == null)) {
             changed.add(indiaAt == null ? "india_cleared" : "india_confirmed");
+        }
+        if ((old != null && old.enabled()) != enabled) {
+            changed.add(enabled ? "switched_on" : "switched_off");
         }
         audit(caller, "saved", changed);
         return toView(row().orElseThrow());
@@ -195,13 +208,17 @@ public class AiConfigService {
                     .orElseThrow(() -> ApiException.badRequest("key_required", "Enter the API key for this provider."));
             key = decrypt(saved);
         }
+        AiConnection connection = new AiConnection(route.provider(), route.baseUrl(), route.model(), "low", key);
+        AiUsageLog.Call call = new AiUsageLog.Call(AiUsageLog.Mode.TEST_KEY, caller.id(), null);
+        long start = System.nanoTime();
         try {
-            gateway.generate(new AiConnection(route.provider(), route.baseUrl(), route.model(), "low", key),
-                    new AiPrompt("You test a connection. Answer with JSON only.",
+            AiRawAnswer answer = gateway.generate(connection, new AiPrompt("You test a connection. Answer with JSON only.",
                             "Answer with action \"reply\", reply \"ok\", reason \"none\" and language \"en\".",
                             List.of(new Turn(Role.CUSTOMER, "Test"))));
+            usage.write(call, connection, "REPLIED", answer.usage(), (System.nanoTime() - start) / 1_000_000);
             return new TestResult(true, null, null);
         } catch (AiCallException e) {
+            usage.write(call, connection, AiUsageLog.ERROR, AiRawAnswer.Usage.NONE, (System.nanoTime() - start) / 1_000_000);
             return new TestResult(false, e.code().id(), e.code().text());
         }
     }
@@ -210,7 +227,24 @@ public class AiConfigService {
     public Ready requireReady() {
         Row row = row().orElseThrow(() -> ApiException.conflict("ai_not_configured", "An admin has to set up the AI agent first."));
         return new Ready(new AiConnection(row.provider(), row.baseUrl(), row.model(), row.effort(), decrypt(row)), row.context(),
-                AgentTexts.orDefaults(row.disclosureEn(), row.disclosureHi(), row.emergencyEn(), row.emergencyHi()), row.indiaAt() != null);
+                AgentTexts.orDefaults(row.disclosureEn(), row.disclosureHi(), row.emergencyEn(), row.emergencyHi()), row.indiaAt() != null, row.enabled());
+    }
+
+    /** As requireReady, for a call that shows the provider a patient's words: it must be switched on and confirmed for India */
+    public Ready requireLive() {
+        Ready ready = requireReady();
+        if (!ready.indiaConfirmed()) {
+            throw ApiException.conflict("india_not_confirmed", "An admin has to confirm first that the AI provider processes the data in India.");
+        }
+        if (!ready.enabled()) {
+            throw ApiException.conflict("ai_off", "The AI agent is switched off.");
+        }
+        return ready;
+    }
+
+    /** Whether requireLive would let a call through */
+    public boolean isLive() {
+        return row().filter(r -> r.enabled() && r.indiaAt() != null && usable(r)).isPresent();
     }
 
     private Route route(String providerId, String baseUrl, String modelId) {
@@ -254,7 +288,7 @@ public class AiConfigService {
                         + "LEFT JOIN common.users u ON u.id = c.updated_by AND u.tenant_id = c.tenant_id WHERE c.tenant_id = ?",
                 (rs, n) -> new Row(AiProviderKind.valueOf(rs.getString("provider")), rs.getString("base_url"), rs.getString("model"),
                         rs.getString("effort"), rs.getString("api_key_enc"), rs.getObject("india_confirmed_by", UUID.class),
-                        instant(rs.getTimestamp("india_confirmed_at")), rs.getString("india_by_name"), rs.getString("business_context"),
+                        instant(rs.getTimestamp("india_confirmed_at")), rs.getString("india_by_name"), rs.getBoolean("enabled"), rs.getString("business_context"),
                         rs.getString("disclosure_text_en"), rs.getString("disclosure_text_hi"), rs.getString("emergency_text_en"),
                         rs.getString("emergency_text_hi"), instant(rs.getTimestamp("updated_at")), rs.getString("updated_by_name")),
                 tenant()).stream().findFirst();
@@ -264,11 +298,11 @@ public class AiConfigService {
         List<ProviderView> providers = java.util.Arrays.stream(AiProviderKind.values())
                 .map(p -> new ProviderView(p.name(), p.defaultModel())).toList();
         if (row == null) {
-            return new ConfigView(false, cipher.ready(), null, null, null, null, false, false, null, null, null,
+            return new ConfigView(false, cipher.ready(), null, null, null, null, false, false, null, null, null, false,
                     null, null, null, null, null, AgentTexts.DEFAULTS, providers, null, null);
         }
         return new ConfigView(true, cipher.ready(), row.provider().name(), row.baseUrl(), row.model(), row.effort(), true, usable(row),
-                row.provider().indiaRoute(row.baseUrl(), row.model()).name(), row.indiaAt(), row.indiaByName(), row.context(),
+                row.provider().indiaRoute(row.baseUrl(), row.model()).name(), row.indiaAt(), row.indiaByName(), row.enabled(), row.context(),
                 row.disclosureEn(), row.disclosureHi(), row.emergencyEn(), row.emergencyHi(), AgentTexts.DEFAULTS, providers,
                 row.updatedAt(), row.updatedByName());
     }

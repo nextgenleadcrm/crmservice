@@ -121,6 +121,9 @@ crm:
   ai:
     timeout-seconds: 30          # one model call; it is tried once more on a network error or an overloaded provider
     playground-per-minute: 20    # per user: every message costs the tenant tokens
+    draft-per-minute: 10         # Draft with AI, per user
+    draft-per-tenant-per-minute: 60
+    context-messages: 20         # how many of a conversation's latest messages the model sees
     # An OpenAI-compatible base URL must be https and must not point inside our own network. True only in tests.
     allow-private-base-url: false
   whatsapp-api:
