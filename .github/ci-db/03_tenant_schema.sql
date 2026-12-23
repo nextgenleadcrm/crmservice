@@ -660,11 +660,12 @@ CREATE TABLE channel_secret (
 );
 
 -- ===== tenant settings that are not secrets: the WhatsApp Billing tab's two switches (docs/plans/18-second-tenant.md, B2)
--- and whether leads can be Buy leads (lead_buy_enabled, docs/plans/22-buy-switch.md; no row = on) =====
+-- and whether leads can be Buy leads (lead_buy_enabled, docs/plans/22-buy-switch.md; no row = on), and the languages of the booking messages
+-- (window_message_languages, codes with commas, WindowMessages; no row = en,hi,ne) =====
 -- Each tenant chooses its own, so they sit in its schema. The service's public address is not here: it is one value for the
 -- whole platform, in common.platform_setting.
 CREATE TABLE tenant_setting (
-    name        text        PRIMARY KEY CHECK (name IN ('billing_template_outside_window', 'billing_spend_alert', 'lead_buy_enabled', 'brand_logo_key')),
+    name        text        PRIMARY KEY CHECK (name IN ('billing_template_outside_window', 'billing_spend_alert', 'lead_buy_enabled', 'brand_logo_key', 'window_message_languages')),
     value       text        NOT NULL,
     updated_by  uuid        NOT NULL,
     updated_at  timestamptz NOT NULL DEFAULT now()
@@ -683,13 +684,16 @@ CREATE TABLE template_binding (
 );
 
 -- ===== the booking messages sent as plain text inside the customer's 24-hour window, in the tenant's own words =====
--- Settings, WhatsApp, Templates. A purpose with no row uses the built-in wording (WindowMessages). Placeholders in braces:
+-- Settings, WhatsApp, Templates. One wording per language: a customer gets the one of contacts.language, English when that is
+-- blank or not among the tenant's window_message_languages. A purpose and language with no row use the built-in wording (WindowMessages). Placeholders in braces:
 -- {name}, {doctor}, {business}, {when}, {ref}. Outside the window only the approved template is sent (template_binding).
 CREATE TABLE window_message (
-    purpose     text        PRIMARY KEY CHECK (purpose IN ('CONFIRMATION', 'RESCHEDULED', 'REMINDER', 'CANCELLED')),
+    purpose     text        NOT NULL CHECK (purpose IN ('CONFIRMATION', 'RESCHEDULED', 'REMINDER', 'CANCELLED')),
     body        text        NOT NULL CHECK (char_length(body) BETWEEN 1 AND 1024),
     updated_by  uuid        NOT NULL,
-    updated_at  timestamptz NOT NULL DEFAULT now()
+    updated_at  timestamptz NOT NULL DEFAULT now(),
+    language    text        NOT NULL DEFAULT 'en' CHECK (language ~ '^[a-z]{2}$'),   -- which ones: WindowMessages.LANGUAGES
+    PRIMARY KEY (purpose, language)
 );
 
 -- ===== channel settings: the tenant's Exotel ExoPhones (not tied to a branch; the URL secret is in channel_secret above) =====

@@ -35,6 +35,8 @@ public class BookingNotifier {
 
     static final DateTimeFormatter WHEN = DateTimeFormatter.ofPattern("EEE d MMM h:mm a", Locale.ENGLISH);
 
+    private static final String NO_NAME = "there";
+
     /** Which booking message is being sent */
     public enum Use { CONFIRMATION, RESCHEDULED, REMINDER, CANCELLED }
 
@@ -83,10 +85,10 @@ public class BookingNotifier {
         String name = templateName(use);
         try {
             Instant now = clock.instant();
-            // Inside the customer's 24-hour window the message goes as plain text in the tenant's own words (Settings,
-            // WhatsApp, Templates); no template is needed there
+            // Inside the customer's 24-hour window the message goes as plain text in the tenant's own words and the customer's
+            // language (Settings, WhatsApp, Templates); no template is needed there
             if (insideWindow(booking.contactId())) {
-                messenger.sendTextRecorded(booking.contactId(), windowMessages.text(use, values(booking)), now);
+                messenger.sendTextRecorded(booking.contactId(), windowText(use, booking), now);
                 return null;
             }
             // Outside it only the approved template is allowed, from the WhatsApp account of the number this customer is messaged from
@@ -105,6 +107,17 @@ public class BookingNotifier {
             String message = e.getMessage() == null || e.getMessage().isBlank() ? e.getClass().getSimpleName() : e.getMessage();
             return message.length() > 300 ? message.substring(0, 300) : message;
         }
+    }
+
+    /** The plain-text message in the customer's language. English greets a customer without a name as "there"; the others leave it out. */
+    private String windowText(Use use, Booking booking) {
+        String language = windowMessages.languageFor(use, booking.contactId());
+        Map<String, String> values = values(booking);
+        values.put("APPOINTMENT_DATETIME", WindowMessages.dateTime(booking.startAt(), language));
+        if (!WindowMessages.FALLBACK.equals(language) && NO_NAME.equals(values.get("CUSTOMER_FIRST_NAME"))) {
+            values.put("CUSTOMER_FIRST_NAME", "");
+        }
+        return windowMessages.text(use, language, values);
     }
 
     /** The values for each template source, for this customer's appointment. Sources not listed fall back in TemplateService. */
@@ -132,7 +145,7 @@ public class BookingNotifier {
     public String greeting(UUID contactId) {
         String name = jdbc.queryForObject("SELECT name FROM contacts WHERE id = ?", String.class, contactId);
         if (name == null || name.isBlank()) {
-            return "there";
+            return NO_NAME;
         }
         return name.trim().split("\s+")[0];
     }

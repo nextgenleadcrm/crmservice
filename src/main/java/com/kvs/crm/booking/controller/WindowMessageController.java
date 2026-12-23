@@ -6,16 +6,18 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.security.Principal;
+import java.util.List;
 
 /** The booking messages sent as text inside the 24-hour window, in the tenant's own words. Managers read; admins change. */
 @RestController
 @RequestMapping("/api/v1/booking/window-messages")
 public class WindowMessageController {
 
-    public record SaveBody(String purpose, String body) {
+    public record SaveBody(String purpose, String language, String body) {
     }
 
     private final WindowMessages messages;
@@ -26,14 +28,30 @@ public class WindowMessageController {
         this.currentUser = currentUser;
     }
 
-    @GetMapping
-    public WindowMessages.Listing list(Principal principal) {
-        return messages.list(currentUser.require(principal));
+    public record LanguagesBody(List<String> languages) {
     }
 
-    /** Saves one message's wording; a blank body goes back to the built-in wording. Admins only. */
+    /** The languages in use and the ones that can be chosen */
+    @GetMapping("/languages")
+    public WindowMessages.Languages languages(Principal principal) {
+        return messages.languages(currentUser.require(principal));
+    }
+
+    /** Chooses the languages; English always stays on. Admins only. */
+    @PutMapping("/languages")
+    public WindowMessages.Languages saveLanguages(@RequestBody LanguagesBody body, Principal principal) {
+        return messages.saveLanguages(currentUser.require(principal), body.languages());
+    }
+
+    /** The messages in one language, en when none is named */
+    @GetMapping
+    public WindowMessages.Listing list(@RequestParam(required = false) String language, Principal principal) {
+        return messages.list(currentUser.require(principal), language);
+    }
+
+    /** Saves one message's wording in one language; a blank body goes back to the built-in wording. Admins only. */
     @PutMapping
     public WindowMessages.Message save(@RequestBody SaveBody body, Principal principal) {
-        return messages.save(currentUser.require(principal), body.purpose(), body.body());
+        return messages.save(currentUser.require(principal), body.purpose(), body.language(), body.body());
     }
 }

@@ -20,6 +20,7 @@ import com.kvs.crm.web.ApiException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
@@ -47,6 +48,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -114,6 +116,7 @@ class BookingIT {
         cleanLeads(jdbc);
         jdbc.update("DELETE FROM " + SCHEMA + ".template_binding");
         jdbc.update("DELETE FROM " + SCHEMA + ".window_message");
+        jdbc.update("DELETE FROM " + SCHEMA + ".tenant_setting WHERE name = 'window_message_languages'");
         jdbc.update("DELETE FROM " + SCHEMA + ".settings_audit WHERE area = 'booking.window_message'");
         jdbc.update("DELETE FROM " + SCHEMA + ".settings_audit WHERE area = 'channel.template_binding'");
         jdbc.update("DELETE FROM " + SCHEMA + ".doctor_time_off WHERE doctor_id IN (SELECT id FROM " + SCHEMA
@@ -606,7 +609,7 @@ class BookingIT {
     @Test
     void insideTheWindowTheTenantsOwnWordingIsSent() {
         tenantNumber(jdbc, "1000000000000001", true);
-        asRun(() -> windowMessages.save(admin(), "CONFIRMATION", "Namaste {name}! {doctor} sees you on {when}. Ref {ref}."));
+        asRun(() -> windowMessages.save(admin(), "CONFIRMATION", null, "Namaste {name}! {doctor} sees you on {when}. Ref {ref}."));
         when(whatsapp.sendText(any(), any(), any())).thenReturn("wamid.OWNWORDS1");
         UUID contact = contact(jdbc, nextPhone(), null);
         UUID lead = lead(jdbc, contact, null);
@@ -621,22 +624,125 @@ class BookingIT {
 
     @Test
     void aWindowMessageWithAnUnknownPlaceholderIsRefusedAndOnlyAdminsSave() {
-        assertThat(codeOf(() -> windowMessages.save(admin(), "RESCHEDULED", "Hi {firstname}, moved to {when}."))).isEqualTo("placeholder_unknown");
-        assertThat(codeOf(() -> windowMessages.save(MANAGER_USER, "RESCHEDULED", "Hi {name}."))).isNotNull();
-        assertThat(codeOf(() -> windowMessages.save(admin(), "NOPE", "Hi {name}."))).isEqualTo("purpose_unknown");
+        assertThat(codeOf(() -> windowMessages.save(admin(), "RESCHEDULED", null, "Hi {firstname}, moved to {when}."))).isEqualTo("placeholder_unknown");
+        assertThat(codeOf(() -> windowMessages.save(MANAGER_USER, "RESCHEDULED", null, "Hi {name}."))).isNotNull();
+        assertThat(codeOf(() -> windowMessages.save(admin(), "NOPE", null, "Hi {name}."))).isEqualTo("purpose_unknown");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM " + SCHEMA + ".window_message", Integer.class)).isZero();
     }
 
     @Test
     void savingTheDefaultOrBlankGoesBackToTheBuiltInWording() {
-        WindowMessages.Message saved = as(() -> windowMessages.save(admin(), "CANCELLED", "Sorry {name}, cancelled."));
+        WindowMessages.Message saved = as(() -> windowMessages.save(admin(), "CANCELLED", null, "Sorry {name}, cancelled."));
         assertThat(saved.custom()).isTrue();
-        WindowMessages.Message reset = as(() -> windowMessages.save(admin(), "CANCELLED", "  "));
+        WindowMessages.Message reset = as(() -> windowMessages.save(admin(), "CANCELLED", null, "  "));
         assertThat(reset.custom()).isFalse();
         assertThat(reset.body()).isEqualTo(reset.defaultBody());
-        WindowMessages.Listing listing = as(() -> windowMessages.list(MANAGER_USER));
+        WindowMessages.Listing listing = as(() -> windowMessages.list(MANAGER_USER, null));
         assertThat(listing.messages()).hasSize(4);
         assertThat(listing.placeholders()).containsExactly("name", "doctor", "business", "when", "ref");
+    }
+
+    /** Books inside the window for a customer with this saved language and name, and returns the text WhatsApp was given */
+    private String confirmationFor(String language, String name) {
+        tenantNumber(jdbc, "1000000000000001", true);
+        clearInvocations(whatsapp);
+        when(whatsapp.sendText(any(), any(), any())).thenReturn("wamid." + UUID.randomUUID());
+        UUID contact = contact(jdbc, nextPhone(), null);
+        jdbc.update("UPDATE " + SCHEMA + ".contacts SET language = ?, name = ? WHERE id = ?", language, name, contact);
+        UUID lead = lead(jdbc, contact, null);
+        conversationFor(contact, NOW.minus(Duration.ofHours(1)));
+        UUID appt = as(() -> appointments.book(MANAGER_USER, new BookRequest(lead, doctor, at(8, 11, 0), null, true)));
+        ArgumentCaptor<String> text = ArgumentCaptor.forClass(String.class);
+        verify(whatsapp).sendText(any(), any(), text.capture());
+        assertThat(eventTypes(appt)).doesNotContain("NOTIFY_FAILED");
+        jdbc.update("UPDATE " + SCHEMA + ".appointment SET status = 'CANCELLED' WHERE id = ?", appt);
+        return text.getValue();
+    }
+
+    @Test
+    void insideTheWindowTheMessageIsInTheCustomersLanguage() {
+        String hindi = confirmationFor("hi", "Asha Rao");
+        assertThat(hindi).startsWith("नमस्ते Asha, ").contains("बुक हो गया है", "दिसंबर", "11:00 AM").doesNotContain("{", "Dec ");
+        String nepali = confirmationFor("ne", "Asha Rao");
+        assertThat(nepali).startsWith("नमस्ते Asha, ").contains("बुक भएको छ", "डिसेम्बर").doesNotContain("{");
+        assertThat(confirmationFor("en", "Asha Rao")).startsWith("Hi Asha, ").contains("booked for", "Dec ");
+        assertThat(confirmationFor(null, "Asha Rao")).as("no saved language").startsWith("Hi Asha, ");
+        assertThat(confirmationFor("mr", "Asha Rao")).as("a language with no wording").startsWith("Hi Asha, ");
+    }
+
+    @Test
+    void aCustomerWithoutANameIsGreetedWithoutAnEnglishWord() {
+        assertThat(confirmationFor("hi", null)).startsWith("नमस्ते, ").doesNotContain("there");
+        assertThat(confirmationFor("en", null)).startsWith("Hi there, ");
+    }
+
+    @Test
+    void eachLanguageKeepsItsOwnWording() {
+        asRun(() -> windowMessages.save(admin(), "CONFIRMATION", "hi", "{name} जी, {when} पर मिलते हैं।"));
+        asRun(() -> windowMessages.save(admin(), "CONFIRMATION", "en", "See you {when}, {name}."));
+        assertThat(confirmationFor("hi", "Asha Rao")).startsWith("Asha जी, ").endsWith("पर मिलते हैं।");
+        assertThat(confirmationFor("en", "Asha Rao")).startsWith("See you ");
+        assertThat(confirmationFor("ne", "Asha Rao")).as("still the built-in one").contains("बुक भएको छ");
+
+        asRun(() -> windowMessages.save(admin(), "CONFIRMATION", "hi", ""));
+        assertThat(as(() -> windowMessages.list(MANAGER_USER, "hi")).messages().get(0).custom()).isFalse();
+        assertThat(as(() -> windowMessages.list(MANAGER_USER, "en")).messages().get(0).custom()).as("the English one stays").isTrue();
+    }
+
+    @Test
+    void theCardReadsOneLanguageAndRefusesAnUnknownOne() {
+        for (String language : List.of("en", "hi", "ne")) {
+            WindowMessages.Listing listing = as(() -> windowMessages.list(MANAGER_USER, language));
+            assertThat(listing.messages()).hasSize(4).allSatisfy(m -> {
+                assertThat(m.body()).contains("{name}", "{doctor}", "{business}", "{when}");
+                assertThat(m.custom()).isFalse();
+            });
+        }
+        assertThat(as(() -> windowMessages.list(MANAGER_USER, "hi")).samples().get("when")).isEqualTo("5 दिसंबर 2026, 10:30 AM");
+        assertThat(as(() -> windowMessages.list(MANAGER_USER, null)).samples().get("when")).isEqualTo("5 Dec 2026, 10:30 AM");
+        assertThat(codeOf(() -> windowMessages.list(MANAGER_USER, "fr"))).isEqualTo("language_unknown");
+        assertThat(codeOf(() -> windowMessages.save(admin(), "CANCELLED", "fr", "x"))).isEqualTo("language_unknown");
+    }
+
+    @Test
+    void anAdminChoosesTheLanguagesAndEnglishAlwaysStays() {
+        WindowMessages.Languages before = as(() -> windowMessages.languages(MANAGER_USER));
+        assertThat(before.chosen()).as("nothing chosen yet").containsExactly("en", "hi", "ne");
+        assertThat(before.available()).contains("gu", "ta").startsWith("en");
+
+        assertThat(as(() -> windowMessages.saveLanguages(admin(), List.of("gu", "hi"))).chosen()).containsExactly("en", "hi", "gu");
+        assertThat(as(() -> windowMessages.saveLanguages(admin(), List.of())).chosen()).containsExactly("en");
+        assertThat(codeOf(() -> windowMessages.saveLanguages(admin(), List.of("fr")))).isEqualTo("language_unknown");
+        assertThat(codeOf(() -> windowMessages.saveLanguages(admin(), null))).isEqualTo("languages_required");
+        assertThat(codeOf(() -> windowMessages.saveLanguages(MANAGER_USER, List.of("hi")))).isNotNull();
+        assertThat(as(() -> windowMessages.languages(MANAGER_USER)).chosen()).as("refused changes save nothing").containsExactly("en");
+    }
+
+    @Test
+    void anAddedLanguageSendsTheEnglishMessageUntilItIsWritten() {
+        asRun(() -> windowMessages.saveLanguages(admin(), List.of("hi", "gu")));
+        asRun(() -> windowMessages.save(admin(), "CONFIRMATION", "en", "See you {when}, {name}."));
+        assertThat(as(() -> windowMessages.list(MANAGER_USER, "gu")).messages().get(0)).satisfies(m -> {
+            assertThat(m.written()).isFalse();
+            assertThat(m.body()).as("the tenant's own English").isEqualTo("See you {when}, {name}.");
+            assertThat(m.defaultBody()).isEmpty();
+        });
+        assertThat(confirmationFor("gu", null)).startsWith("See you ").endsWith(", there.").contains("Dec ");
+
+        asRun(() -> windowMessages.save(admin(), "CONFIRMATION", "gu", "નમસ્તે {name}, {when}"));
+        assertThat(confirmationFor("gu", "Asha Rao")).startsWith("નમસ્તે Asha, ");
+        assertThat(as(() -> windowMessages.save(admin(), "CONFIRMATION", "gu", "")).written()).as("cleared again").isFalse();
+    }
+
+    @Test
+    void aLanguageTakenOffSendsEnglishAndKeepsItsWordingForLater() {
+        asRun(() -> windowMessages.save(admin(), "CONFIRMATION", "hi", "{name} जी, {when}"));
+        asRun(() -> windowMessages.saveLanguages(admin(), List.of("ne")));
+        assertThat(confirmationFor("hi", "Asha Rao")).startsWith("Hi Asha, ");
+        assertThat(codeOf(() -> windowMessages.save(admin(), "CONFIRMATION", "hi", "x"))).isEqualTo("language_off");
+
+        asRun(() -> windowMessages.saveLanguages(admin(), List.of("hi", "ne")));
+        assertThat(confirmationFor("hi", "Asha Rao")).startsWith("Asha जी, ");
     }
 
     @Test
