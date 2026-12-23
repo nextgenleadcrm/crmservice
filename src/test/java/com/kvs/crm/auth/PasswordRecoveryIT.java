@@ -41,7 +41,7 @@ import static org.mockito.Mockito.verify;
  * Forgot password over HTTP (plan 12, Phase 3). The WhatsApp sender is replaced by a mock, so no message is sent; the test
  * reads the code the service would have sent.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "crm.log-bodies=true")
 @ActiveProfiles("test")
 class PasswordRecoveryIT {
 
@@ -219,7 +219,7 @@ class PasswordRecoveryIT {
             root.detachAppender(captured);
         }
 
-        // The request logging is on, so the confirm call was logged, and the code and the password were masked in it
+        // The request logging is on in this class (crm.log-bodies; a server has it off), so the confirm call was logged, and the code and the password were masked in it
         assertThat(captured.list).extracting(ILoggingEvent::getFormattedMessage).anyMatch(m -> m.contains("password-recovery/confirm"));
         assertThat(captured.list).extracting(ILoggingEvent::getFormattedMessage)
                 .noneMatch(m -> m.contains("\"" + code + "\"") || m.contains(CHOSEN));
