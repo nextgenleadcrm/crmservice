@@ -1005,3 +1005,28 @@ CREATE TABLE IF NOT EXISTS template_variable (
     updated_at timestamptz  NOT NULL DEFAULT now(),
     CONSTRAINT template_variable_custom_label_check CHECK (source NOT LIKE 'CUSTOM:%' OR label IS NOT NULL)
 );
+
+-- ===== AI agents (docs/plans/21-ai-agents.md) =====
+-- The tenant's AI setup: at most one row, with its own provider key. A NULL text means the built-in wording in code.
+CREATE TABLE IF NOT EXISTS ai_config (
+    tenant_id            varchar(100) PRIMARY KEY,
+    provider             text         NOT NULL CONSTRAINT ai_config_provider_check
+                         CHECK (provider IN ('BEDROCK', 'ANTHROPIC', 'OPENAI', 'OPENAI_COMPATIBLE')),
+    base_url             text,                                -- OPENAI: optional (the India endpoint); OPENAI_COMPATIBLE: required; else NULL
+    model                text         NOT NULL,
+    effort               text         NOT NULL DEFAULT 'low' CONSTRAINT ai_config_effort_check CHECK (effort IN ('low', 'medium', 'high')),
+    api_key_enc          text         NOT NULL,               -- "v1:<iv>:<ciphertext+tag>" (CRM_ENCRYPTION_KEY), never returned
+    india_confirmed_by   uuid,                                -- the admin who confirmed that this route processes in India
+    india_confirmed_at   timestamptz,                         -- NULL = no patient message may be sent; a changed route clears it
+    business_context     text         CONSTRAINT ai_config_context_check CHECK (char_length(business_context) <= 8000),
+    disclosure_text_en   text         CONSTRAINT ai_config_disclosure_en_check CHECK (char_length(disclosure_text_en) <= 500),
+    disclosure_text_hi   text         CONSTRAINT ai_config_disclosure_hi_check CHECK (char_length(disclosure_text_hi) <= 500),
+    emergency_text_en    text         CONSTRAINT ai_config_emergency_en_check CHECK (char_length(emergency_text_en) <= 500),
+    emergency_text_hi    text         CONSTRAINT ai_config_emergency_hi_check CHECK (char_length(emergency_text_hi) <= 500),
+    enabled              boolean      NOT NULL DEFAULT false, -- drafts for reps (phase 2); nothing reads it before then
+    auto_reply           boolean      NOT NULL DEFAULT false, -- phase 4
+    max_replies_per_lead int          NOT NULL DEFAULT 3 CONSTRAINT ai_config_max_replies_check CHECK (max_replies_per_lead BETWEEN 1 AND 10),
+    daily_token_cap      int          CONSTRAINT ai_config_token_cap_check CHECK (daily_token_cap IS NULL OR daily_token_cap > 0),
+    updated_by           uuid         NOT NULL,
+    updated_at           timestamptz  NOT NULL DEFAULT now()
+);

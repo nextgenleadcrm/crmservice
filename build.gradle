@@ -57,6 +57,10 @@ dependencies {
     implementation 'org.apache.commons:commons-csv:1.14.1'
     implementation 'com.googlecode.libphonenumber:libphonenumber:9.0.45'
 
+    // AI agents (plan 21): Claude through Anthropic's own SDK, and its Amazon Bedrock backend (processing inside India)
+    implementation 'com.anthropic:anthropic-java:3.27.0'
+    implementation 'com.anthropic:anthropic-java-bedrock:3.27.0'
+
     runtimeOnly 'org.postgresql:postgresql'
 
     compileOnly 'org.projectlombok:lombok'

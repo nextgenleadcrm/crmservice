@@ -110,6 +110,12 @@ crm:
     config-id: ${META_ES_CONFIG_ID:}
     app-secret: ${META_APP_SECRET:}
     webhook-verify-token: ${META_WEBHOOK_VERIFY_TOKEN:}
+  # AI agents (docs/plans/21-ai-agents.md). Each tenant saves its own provider and key on the AI Agents page; no key goes here.
+  ai:
+    timeout-seconds: 30          # one model call; it is tried once more on a network error or an overloaded provider
+    playground-per-minute: 20    # per user: every message costs the tenant tokens
+    # An OpenAI-compatible base URL must be https and must not point inside our own network. True only in tests.
+    allow-private-base-url: false
   whatsapp-api:
     # Tokens are saved per number in Settings. The base URL changes only in tests (a fake Meta server).
     graph-version: ${WA_GRAPH_VERSION:v25.0}
