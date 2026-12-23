@@ -32,6 +32,8 @@ crm:
     scheduler-enabled: false
   monitor:
     scheduler-enabled: false
+  inbound-media:
+    scheduler-enabled: false
   broadcast:
     # Tests drive the broadcast tick and the send job themselves, without waiting between messages
     scheduler-enabled: false

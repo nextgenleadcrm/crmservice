@@ -38,6 +38,11 @@ public class MetaGraph {
     private final ObjectMapper json;
     private final String version;
     private final String baseUrl;
+    /** For received files: another host than the Graph API, and no redirects, since the token goes with the request */
+    private final java.net.http.HttpClient files = java.net.http.HttpClient.newBuilder()
+            .connectTimeout(java.time.Duration.ofSeconds(5))
+            .followRedirects(java.net.http.HttpClient.Redirect.NEVER)
+            .build();
 
     public MetaGraph(WhatsAppApiProperties props, ObjectMapper json) {
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
@@ -308,6 +313,73 @@ public class MetaGraph {
             throw new MetaCallException(new MetaError(step, null, null, null, "Meta took the picture without a media id."));
         }
         return id;
+    }
+
+    // ===== Files customers send (plan 31) =====
+
+    /** A received file as Meta describes it. The url works for 5 minutes and must not be logged. */
+    public record MediaInfo(String url, String mimeType, long size) {
+    }
+
+    /** Where a received file can be read, its type and its size. Meta keeps it 7 days. */
+    public MediaInfo mediaInfo(String step, String token, String mediaId) {
+        JsonNode body = get(step, token, "/{v}/{id}", version, mediaId);
+        String url = body.path("url").asText("");
+        if (url.isBlank()) {
+            throw new MetaCallException(new MetaError(step, null, null, null, "Meta did not return a link for the file."));
+        }
+        return new MediaInfo(url, body.path("mime_type").asText(null), body.path("file_size").asLong(0));
+    }
+
+    /**
+     * Downloads a received file, at most {@code maxBytes}; null when it is bigger. The access token goes with the request, so
+     * only Meta's own hosts are asked and a redirect is not followed. No failure text names the link.
+     */
+    public byte[] downloadMedia(String step, String token, String url, int maxBytes) {
+        java.net.URI uri;
+        try {
+            uri = java.net.URI.create(url);
+        } catch (IllegalArgumentException e) {
+            throw new MetaCallException(new MetaError(step, null, null, null, "Meta returned a link this service could not read."));
+        }
+        if (!isMetaHost(uri)) {
+            throw new MetaCallException(new MetaError(step, null, null, null, "The file's link is not on a Meta address."));
+        }
+        try {
+            java.net.http.HttpResponse<java.io.InputStream> res = files.send(java.net.http.HttpRequest.newBuilder(uri)
+                            .timeout(java.time.Duration.ofSeconds(30))
+                            .header("Authorization", "Bearer " + token)
+                            .header("User-Agent", "crmservice")
+                            .GET().build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofInputStream());
+            try (java.io.InputStream in = res.body()) {
+                if (res.statusCode() != 200) {
+                    throw new MetaCallException(new MetaError(step, res.statusCode(), null, null, "Meta did not return the file."));
+                }
+                byte[] bytes = in.readNBytes(maxBytes + 1);
+                return bytes.length > maxBytes ? null : bytes;
+            }
+        } catch (java.io.IOException e) {
+            throw new MetaCallException(new MetaError(step, null, null, null, "Could not download the file from Meta."));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new MetaCallException(new MetaError(step, null, null, null, "The download was interrupted."));
+        }
+    }
+
+    /** Meta's own hosts over HTTPS, or the configured Graph address itself (a fake Meta in tests) */
+    boolean isMetaHost(java.net.URI uri) {
+        String host = uri.getHost();
+        if (host == null) {
+            return false;
+        }
+        java.net.URI base = java.net.URI.create(baseUrl);
+        if (host.equalsIgnoreCase(base.getHost()) && uri.getPort() == base.getPort() && base.getScheme().equalsIgnoreCase(uri.getScheme())) {
+            return true;
+        }
+        String h = host.toLowerCase(java.util.Locale.ROOT);
+        return "https".equalsIgnoreCase(uri.getScheme())
+                && (h.endsWith(".fbsbx.com") || h.endsWith(".fbcdn.net") || h.endsWith(".facebook.com") || h.endsWith(".whatsapp.net"));
     }
 
     private JsonNode get(String step, String token, String uri, Object... vars) {

@@ -22,7 +22,7 @@ final class FakeMeta {
     record Call(String method, String path, String query, String authorization, String body) {
     }
 
-    private record Reply(int status, String body) {
+    private record Reply(int status, byte[] body) {
     }
 
     private static final Map<String, Reply> REPLIES = new ConcurrentHashMap<>();
@@ -37,6 +37,11 @@ final class FakeMeta {
     }
 
     static void reply(String method, String path, int status, String body) {
+        REPLIES.put(method + " " + path, new Reply(status, body.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    /** A file, as Meta's download link returns it */
+    static void replyBytes(String method, String path, int status, byte[] body) {
         REPLIES.put(method + " " + path, new Reply(status, body));
     }
 
@@ -67,8 +72,8 @@ final class FakeMeta {
         String authorization = exchange.getRequestHeaders().getFirst("Authorization");
         CALLS.add(new Call(exchange.getRequestMethod(), path, query == null ? "" : query, authorization == null ? "" : authorization, body));
         Reply reply = REPLIES.getOrDefault(exchange.getRequestMethod() + " " + path,
-                new Reply(500, "{\"error\":{\"message\":\"No fake reply for " + path + "\",\"code\":1}}"));
-        byte[] out = reply.body().getBytes(StandardCharsets.UTF_8);
+                new Reply(500, ("{\"error\":{\"message\":\"No fake reply for " + path + "\",\"code\":1}}").getBytes(StandardCharsets.UTF_8)));
+        byte[] out = reply.body();
         exchange.getResponseHeaders().add("Content-Type", "application/json");
         exchange.sendResponseHeaders(reply.status(), out.length);
         try (OutputStream os = exchange.getResponseBody()) {

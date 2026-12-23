@@ -114,6 +114,9 @@ crm:
     # Tokens are saved per number in Settings. The base URL changes only in tests (a fake Meta server).
     graph-version: ${WA_GRAPH_VERSION:v25.0}
     base-url: https://graph.facebook.com
+  inbound-media:
+    # The files customers send (docs/plans/31-inbound-media.md). The hourly sweep queues files not fetched yet.
+    scheduler-enabled: true
   broadcast:
     # WhatsApp broadcasts (docs/plans/17-broadcasts.md). The tick starts due broadcasts and marks finished ones sent.
     scheduler-enabled: true

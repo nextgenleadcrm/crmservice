@@ -156,6 +156,24 @@ CREATE TABLE messages (
 CREATE INDEX ix_messages_conversation ON messages(conversation_id, created_at);
 -- The sent messages that carried a flow file (plan 24): the clean-up keeps a file a conversation still shows
 CREATE INDEX IF NOT EXISTS ix_messages_flow_media ON messages (media_url) WHERE media_url LIKE 'flow-media:%';
+-- The files customers send (docs/plans/31-inbound-media.md): photos, voice notes, videos and documents, fetched from Meta by the
+-- channel.inbound-media job. Meta keeps a received file for 7 days. messages.media_url stays 'meta-media:<id>'. In the tenant
+-- schema, because a file can be a medical photo or report; it is only read through its conversation's access check.
+CREATE TABLE IF NOT EXISTS message_media (
+    message_id     uuid        PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    state          text        NOT NULL DEFAULT 'PENDING',
+    file_name      text,                                    -- as the customer named it (documents only)
+    content_type   text,
+    size_bytes     bigint,                                  -- also set for a file that is too big to keep
+    bytes          bytea,
+    last_error     text,                                    -- Meta's reason, for the operator; never a token or a link
+    requested_at   timestamptz NOT NULL DEFAULT now(),      -- when the job was last queued
+    fetched_at     timestamptz,
+    CONSTRAINT message_media_state_check CHECK (state IN ('PENDING','READY','FAILED','EXPIRED','TOO_BIG')),
+    CONSTRAINT message_media_file_name_check CHECK (char_length(file_name) <= 200),
+    CONSTRAINT message_media_bytes_check CHECK ((state = 'READY') = (bytes IS NOT NULL) AND octet_length(bytes) <= 20971520)
+);
+CREATE INDEX IF NOT EXISTS ix_message_media_waiting ON message_media (requested_at) WHERE state IN ('PENDING','FAILED');
 
 -- ===== sales: the Leads pipeline (wacrm names) =====
 CREATE TABLE pipelines (

@@ -66,12 +66,15 @@ public class WhatsAppInboundProcessor {
     private final OptOutService optOut;
     /** Broadcast statuses and replies (plan 17); campaign tables are only touched through it */
     private final BroadcastStatusListener broadcasts;
+    /** The customer's photos, voice notes, videos and documents (plan 31) */
+    private final InboundMedia media;
 
     public WhatsAppInboundProcessor(LeadBranch leadBranch, JdbcTemplate jdbc, ContactService contacts, ConversationService conversations,
                                     ConversationRepository conversationRepository, MessageRepository messages, LeadService leads,
                                     RoutingEngine routing, Clock clock, BotService bot, BusinessHours hours,
                                     ContactMessenger messenger, ApplicationEventPublisher events, BotSettingsService settings,
-                                    OptOutService optOut, BroadcastStatusListener broadcasts) {
+                                    OptOutService optOut, BroadcastStatusListener broadcasts, InboundMedia media) {
+        this.media = media;
         this.settings = settings;
         this.broadcasts = broadcasts;
         this.leadBranch = leadBranch;
@@ -127,6 +130,10 @@ public class WhatsAppInboundProcessor {
         stored.setMessageId(messageId);
         stored.setStatus("delivered");
         messages.save(stored);
+        if (content.mediaUrl() != null) {
+            messages.flush(); // the file's row points at this message
+            media.queue(stored.getId(), content.fileName());
+        }
         // STOP / बंद leaves the customer out of later broadcasts; START brings them back (plan 17). The message still
         // reaches the rep as usual.
         OptOutService.Change optChange = optOut.onCustomerText(contact.getId(), content.text(), clock.instant());
@@ -292,7 +299,11 @@ public class WhatsAppInboundProcessor {
     }
 
     /** What a message holds, mapped onto the messages table content types. */
-    record Content(String type, String text, String mediaUrl, String mediaType, String replyId) {
+    record Content(String type, String text, String mediaUrl, String mediaType, String replyId, String fileName) {
+
+        Content(String type, String text, String mediaUrl, String mediaType, String replyId) {
+            this(type, text, mediaUrl, mediaType, replyId, null);
+        }
 
         static Content of(JsonNode message) {
             String kind = field(message, "type");
@@ -327,12 +338,15 @@ public class WhatsAppInboundProcessor {
                     return new Content("interactive", text, null, null, replyId);
                 }
                 case "image":
+                case "sticker":
                 case "document":
                 case "audio":
                 case "video": {
                     JsonNode media = message.path(kind);
-                    // The media is fetched through the channel later. For now the row keeps Meta's media ID as a link.
-                    return new Content(kind, field(media, "caption"), "meta-media:" + field(media, "id"), field(media, "mime_type"), null);
+                    String id = field(media, "id");
+                    // The row keeps Meta's media id; InboundMedia fetches the file. A sticker is a small picture (WebP).
+                    return new Content("sticker".equals(kind) ? "image" : kind, field(media, "caption"),
+                            id == null ? null : InboundMedia.URL_PREFIX + id, field(media, "mime_type"), null, field(media, "filename"));
                 }
                 default:
                     // Not supported yet: keep the row so the conversation shows that something arrived
