@@ -13,6 +13,9 @@ spring:
     hikari:
       maximum-pool-size: ${DB_POOL_SIZE:12}
       minimum-idle: 2
+      # Without this a database error quotes the row in its message ("Key (phone)=(...)"), and so in the log
+      data-source-properties:
+        logServerErrorDetail: false
   # Profile photos (UserPhotoController): the browser sends a cropped JPEG of about 100 KB; ms-core allows 5 MB
   servlet:
     multipart:
@@ -86,11 +89,15 @@ logging:
   level:
     root: info
     com.kvs.crm: debug
-    # Logs each request and its response, with the traceId and spanId, as School ERP's services do
+    # ms-core's request and record logger. It writes patients' messages, names and phone numbers, so it is not in the service
+    # at all unless crm.log-bodies is true (config/BodyLoggingSwitch): this level alone does not turn it on.
     com.kvs.core.logging.RequestAndRepositoryLoggingAspect: debug
 
 # WhatsApp (channel package). Blank means reject: no Meta app means no webhook is accepted.
 crm:
+  # Debugging on a developer's machine only: logs the body of every request and response, and every saved or loaded record,
+  # with patients' messages and phone numbers in them. Never true on a server.
+  log-bodies: ${CRM_LOG_BODIES:false}
   # Encrypts the WhatsApp and Exotel secrets saved in Settings. Base64 of 32 bytes, from the environment only. Blank means
   # nothing can be saved or read, so webhooks and sends are refused (see docs/plans/09-channel-settings.md).
   encryption-key: ${CRM_ENCRYPTION_KEY:}
