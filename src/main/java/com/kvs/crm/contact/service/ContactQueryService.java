@@ -6,6 +6,7 @@ import com.kvs.crm.auth.service.UserDirectory.UserRef;
 import com.kvs.crm.campaign.service.BroadcastLinks;
 import com.kvs.crm.web.ApiException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.stereotype.Service;
 
 import java.sql.ResultSet;
@@ -13,10 +14,12 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * The contacts view for managers and admins (docs/plans/ contacts). A manager sees the contacts that have a conversation
@@ -45,6 +48,9 @@ public class ContactQueryService {
     }
 
     /**
+     * The contacts, latest message first, so the cap keeps the most recent ones. Each has its open leads (product, stage
+     * code, owner) at the branches the caller works at, newest first.
+     *
      * @param consent "yes" (consented, i.e. the customer has written to us), "no", or blank for all
      * @param branchId one branch, or blank for every branch the caller works at
      */
@@ -99,11 +105,40 @@ public class ContactQueryService {
                 + "(SELECT string_agg(DISTINCT u.name, ', ') FROM deals d JOIN common.users u ON u.id = d.assigned_to "
                 + "WHERE d.contact_id = c.id AND d.status = 'open'" + dScope + ") AS owner_names "
                 + "FROM contacts c" + where
-                + " ORDER BY lower(c.name) NULLS LAST, c.phone LIMIT " + LIST_CAP;
-        return jdbc.query(sql, (rs, i) -> listRow(rs), args.toArray());
+                + " ORDER BY last_message_at DESC NULLS LAST, lower(c.name) NULLS LAST, c.phone LIMIT " + LIST_CAP;
+        List<Map<String, Object>> rows = jdbc.query(sql, (rs, i) -> listRow(rs), args.toArray());
+        addOpenLeads(rows, all ? null : caller.id().toString());
+        return rows;
     }
 
-    /** One contact, with its conversations, open leads, template sends and calls at the branches the caller works at. */
+    /** Puts "leads" on each row with one query for the whole list; me is null for an admin, who sees every branch */
+    private void addOpenLeads(List<Map<String, Object>> rows, String me) {
+        if (rows.isEmpty()) {
+            return;
+        }
+        Map<UUID, List<Map<String, Object>>> byContact = new HashMap<>();
+        for (Map<String, Object> row : rows) {
+            List<Map<String, Object>> leads = new ArrayList<>();
+            row.put("leads", leads);
+            byContact.put((UUID) row.get("id"), leads);
+        }
+        String ids = byContact.keySet().stream().map(UUID::toString).collect(Collectors.joining(",", "{", "}"));
+        jdbc.query("SELECT d.contact_id, d.id, d.product, s.code AS stage, d.assigned_to, u.name AS owner_name "
+                        + "FROM deals d JOIN pipeline_stages s ON s.id = d.stage_id "
+                        + "LEFT JOIN common.users u ON u.id = d.assigned_to "
+                        + "WHERE d.status = 'open' AND d.contact_id = ANY (CAST(? AS uuid[]))" + (me == null ? "" : SCOPE_DEAL)
+                        + " ORDER BY d.created_at DESC, d.id",
+                (RowCallbackHandler) rs -> {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("id", rs.getObject("id", UUID.class));
+                    m.put("product", rs.getString("product"));
+                    m.put("stage", rs.getString("stage"));
+                    m.put("ownerId", rs.getObject("assigned_to", UUID.class));
+                    m.put("ownerName", rs.getString("owner_name"));
+                    byContact.get(rs.getObject("contact_id", UUID.class)).add(m);
+                }, me == null ? new Object[]{ids} : new Object[]{ids, me});
+    }
+
     /** The phone-app history of a contact, for the contact pop-up (plan 29, §6). Same visibility as the contact itself. */
     public PhoneHistory.Page phoneHistory(UserRef caller, UUID contactId, Instant before, int limit) {
         access.requireManager(caller);
@@ -117,6 +152,7 @@ public class ContactQueryService {
         return history.page(contactId, before, limit);
     }
 
+    /** One contact, with its conversations, open leads, template sends and calls at the branches the caller works at. */
     public Map<String, Object> detail(UserRef caller, UUID contactId) {
         access.requireManager(caller);
         boolean all = caller.isAdmin();

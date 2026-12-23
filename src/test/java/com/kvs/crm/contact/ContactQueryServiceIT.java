@@ -110,6 +110,65 @@ class ContactQueryServiceIT {
         assertThat((List<?>) detail.get("conversations")).hasSize(1);
     }
 
+    /** A contact has at most one open lead per branch, so two open leads are at two branches */
+    @Test
+    void eachContactHasItsOpenLeadsAndAManagerSeesOnlyThoseAtTheirBranches() {
+        String name = "Contact Lambda " + UUID.randomUUID();
+        UUID contact = contactNamed(name, true);
+        conversation(contact, MAIN_BRANCH);
+        UUID branch = jdbc.queryForObject("INSERT INTO " + SCHEMA + ".branch (tenant_id, code, name) VALUES (?, ?, 'Contacts IT branch') RETURNING id",
+                UUID.class, TENANT, "CIT" + System.nanoTime());
+        try {
+            closedLead(jdbc, contact, RAVI);
+            UUID other = lead(jdbc, contact, "product-b");
+            jdbc.update("UPDATE " + SCHEMA + ".deals SET branch_id = ? WHERE id = ?", branch, other);
+            UUID mine = lead(jdbc, contact, "product-a");
+            owns(jdbc, mine, RAVI);
+
+            Map<String, Object> forManager = TenantCall(() -> contacts.list(manager, name, null, null)).get(0);
+            Map<String, Object> forAdmin = TenantCall(() -> contacts.list(admin, name, null, null)).get(0);
+
+            assertThat(leadsOf(forManager)).extracting(m -> m.get("id")).containsExactly(mine);
+            assertThat(leadsOf(forAdmin)).extracting(m -> m.get("id")).containsExactlyInAnyOrder(mine, other);
+            Map<String, Object> owned = leadOf(forAdmin, mine);
+            assertThat(owned.get("product")).isEqualTo("product-a");
+            assertThat(owned.get("stage")).isEqualTo("NEW");
+            assertThat(owned.get("ownerId")).isEqualTo(RAVI);
+            assertThat(owned.get("ownerName")).isNotNull();
+            assertThat(leadOf(forAdmin, other).get("ownerId")).isNull();
+        } finally {
+            cleanLeads(jdbc);
+            jdbc.update("DELETE FROM " + SCHEMA + ".branch WHERE id = ?", branch);
+        }
+    }
+
+    @Test
+    void theLatestMessageComesFirstWhateverTheName() {
+        String tag = UUID.randomUUID().toString();
+        UUID older = contactNamed("Aaa " + tag, true);
+        UUID newest = contactNamed("Zzz " + tag, true);
+        UUID never = contactNamed("Mmm " + tag, false);
+        for (UUID c : List.of(older, newest, never)) {
+            conversation(c, MAIN_BRANCH);
+        }
+        jdbc.update("UPDATE " + SCHEMA + ".conversations SET last_message_at = now() - interval '2 days' WHERE contact_id = ?", older);
+        jdbc.update("UPDATE " + SCHEMA + ".conversations SET last_message_at = NULL WHERE contact_id = ?", never);
+
+        List<Map<String, Object>> found = TenantCall(() -> contacts.list(manager, tag, null, null));
+
+        assertThat(found).extracting(m -> m.get("id")).containsExactly(newest, older, never);
+        assertThat(leadsOf(found.get(0))).isEmpty();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> leadsOf(Map<String, Object> row) {
+        return (List<Map<String, Object>>) row.get("leads");
+    }
+
+    private static Map<String, Object> leadOf(Map<String, Object> row, UUID id) {
+        return leadsOf(row).stream().filter(m -> id.equals(m.get("id"))).findFirst().orElseThrow();
+    }
+
     private UUID contactNamed(String name, boolean consented) {
         UUID id = contact(jdbc, nextPhone(), "en");
         jdbc.update("UPDATE " + SCHEMA + ".contacts SET name = ?, consent_at = " + (consented ? "now()" : "NULL") + " WHERE id = ?",
