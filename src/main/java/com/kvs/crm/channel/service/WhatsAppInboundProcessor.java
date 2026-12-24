@@ -103,8 +103,7 @@ public class WhatsAppInboundProcessor {
             log.warn("Skipping an inbound WhatsApp message without an id or a sender");
             return;
         }
-        // Per tenant and sender. Advisory locks are database-wide, so the tenant is part of the key.
-        jdbc.query("SELECT pg_advisory_xact_lock(hashtext(?))", rs -> null, TenantContext.current() + ":" + senderKey);
+        SenderLock.take(jdbc, senderKey);
 
         if (messages.existsByMessageId(messageId)) {
             return; // duplicate delivery: nothing changes
@@ -194,6 +193,10 @@ public class WhatsAppInboundProcessor {
             }
         }
         notifyOwner(contact.getId(), conversation.getId());
+        // The AI agent may answer a text (plan 21, phase 4). STOP and START are not questions.
+        if ("text".equals(field(message, "type")) && content.text() != null && optChange == OptOutService.Change.NONE) {
+            events.publishEvent(new CustomerWrote(stored.getId(), messageId));
+        }
     }
 
     /** True when this coexistence number answers first on the phone app (whatsapp_config.answers_first, plan 29, §5) */

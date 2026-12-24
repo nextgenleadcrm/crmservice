@@ -307,4 +307,32 @@ class FlowValidatorTest {
             throw new IllegalStateException(e);
         }
     }
+
+    private static List<Issue> withAgentStep(String config) {
+        List<Node> nodes = validLeadFlow();
+        nodes.set(0, node("start", "start", "{\"next\":\"agent\"}"));
+        nodes.add(node("agent", "ai_reply", config));
+        return validate("NEW_LEAD", "start", nodes);
+    }
+
+    @Test
+    void anAgentStepNeedsBothLinks() {
+        assertThat(errorCodes(withAgentStep("{\"next\":\"ask\",\"handoff_next\":\"route\"}"))).isEmpty();
+        assertThat(errorCodes(withAgentStep("{\"next\":\"ask\"}"))).containsExactly("missing_target");
+        assertThat(errorCodes(withAgentStep("{\"handoff_next\":\"route\"}"))).containsExactly("missing_target");
+    }
+
+    @Test
+    void anAgentStepAnswersOneToFiveMessages() {
+        for (String turns : List.of("0", "6", "\"3\"")) {
+            assertThat(errorCodes(withAgentStep("{\"maxTurns\":" + turns + ",\"next\":\"ask\",\"handoff_next\":\"route\"}"))).containsExactly("bad_max_turns");
+        }
+        assertThat(errorCodes(withAgentStep("{\"maxTurns\":5,\"instructions\":\"" + "x".repeat(2001) + "\",\"next\":\"ask\",\"handoff_next\":\"route\"}")))
+                .containsExactly("instructions_too_long");
+    }
+
+    @Test
+    void anAgentStepWaitsSoALoopThroughItIsAllowed() {
+        assertThat(errorCodes(withAgentStep("{\"next\":\"agent\",\"handoff_next\":\"route\"}"))).isEmpty();
+    }
 }

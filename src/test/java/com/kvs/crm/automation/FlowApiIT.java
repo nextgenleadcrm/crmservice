@@ -250,4 +250,19 @@ class FlowApiIT {
                 .isInstanceOf(ApiException.class)
                 .satisfies(e -> assertThat(((ApiException) e).code()).isEqualTo("starter_unavailable"));
     }
+
+    @Test
+    void anAgentStepSavesButNeedsTheAgentBeforeTheFlowIsTurnedOn() {
+        jdbc.update("DELETE FROM acmedata.ai_config");
+        FlowDetail flow = asTenant(() -> flows.create(ADMIN, new CreateBody("Questions", "blank", "MANUAL", null)));
+        FlowDetail saved = asTenant(() -> flows.save(ADMIN, flow.id(), new FlowBody(flow.name(), null, "MANUAL", json.createObjectNode(), null, "start",
+                List.of(new NodeBody("start", "start", json.createObjectNode().put("next", "agent"), 0, 0),
+                        new NodeBody("agent", "ai_reply", json.createObjectNode().put("maxTurns", 2).put("next", "route").put("handoff_next", "route"), 0, 100),
+                        new NodeBody("route", "route", json.createObjectNode(), 0, 200)))));
+        assertThat(saved.issues()).singleElement().satisfies(i -> {
+            assertThat(i.code()).isEqualTo("ai_not_configured");
+            assertThat(i.nodeKey()).isEqualTo("agent");
+        });
+        assertThat(saved.canActivate()).isFalse();
+    }
 }

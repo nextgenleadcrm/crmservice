@@ -31,7 +31,7 @@ public class LeadQueryService {
                     + "d.lost_reason, d.first_response_at, d.version, d.conversation_id, s.code AS stage, "
                     + "c.id AS contact_id, c.name AS contact_name, c.phone AS contact_phone, c.language AS contact_language, "
                     + "c.delivery_address AS contact_delivery_address, "
-                    + "cv.last_message_text, cv.last_message_at, cv.last_inbound_at, lr.sla_due_at, lr.queued_at, "
+                    + "cv.last_message_text, cv.last_message_at, cv.last_inbound_at, cv.ai_reply_count, cv.ai_paused, cv.ai_handoff_reason, lr.sla_due_at, lr.queued_at, "
                     + "d.entry_number, b.id AS branch_id, b.name AS branch_name, "
                     // The number the lead came in on, for people: its label, else its phone (docs/plans/10-multiple-numbers.md)
                     + "COALESCE(NULLIF(wn.label, ''), wn.display_phone, NULLIF(xn.label, ''), xn.exophone) AS entry_label, "
@@ -248,6 +248,10 @@ public class LeadQueryService {
         m.put("slaDueAt", sla);
         m.put("slaSecondsLeft", sla == null ? null : Duration.between(now, sla).getSeconds());
         m.put("queued", rs.getTimestamp("queued_at") != null);
+        // The AI agent on this lead (plan 21, phase 4): its replies while the lead waits, and why it gave the lead to a person
+        m.put("aiReplies", rs.getInt("ai_reply_count"));
+        m.put("aiPaused", rs.getBoolean("ai_paused"));
+        m.put("aiHandoffReason", rs.getString("ai_handoff_reason"));
         return m;
     }
 

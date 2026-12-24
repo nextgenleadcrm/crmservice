@@ -381,7 +381,7 @@ CREATE TABLE IF NOT EXISTS flow_node (
     id          uuid  PRIMARY KEY DEFAULT gen_random_uuid(),
     flow_id     uuid  NOT NULL REFERENCES flow(id) ON DELETE CASCADE,
     node_key    text  NOT NULL CHECK (node_key ~ '^[a-z0-9_]{1,40}$'),
-    node_type   text  NOT NULL CHECK (node_type IN ('start', 'send_message', 'send_link', 'send_image', 'send_document', 'send_buttons', 'send_list', 'collect_input', 'condition',
+    node_type   text  NOT NULL CHECK (node_type IN ('start', 'send_message', 'send_link', 'send_image', 'send_document', 'send_buttons', 'send_list', 'collect_input', 'ai_reply', 'condition',
                                                    'set_field', 'book_appointment', 'ask_call_permission', 'wait_call_permission',
                                                    'send_template', 'start_flow', 'route', 'end')),
     config      jsonb NOT NULL DEFAULT '{}',
@@ -435,7 +435,7 @@ CREATE INDEX IF NOT EXISTS ix_flow_run_deal ON flow_run(deal_id) WHERE status = 
 CREATE TABLE IF NOT EXISTS flow_run_event (
     id          bigserial   PRIMARY KEY,
     run_id      uuid        NOT NULL REFERENCES flow_run(id) ON DELETE CASCADE,
-    event_type  text        NOT NULL,   -- STARTED, SENT, SKIPPED, REPLY, FALLBACK, TIMEOUT, ROUTED, COMPLETED, TAKEN_OVER, ERROR
+    event_type  text        NOT NULL,   -- STARTED, SENT, SKIPPED, REPLY, AI_REPLY, AI_HANDOFF, FALLBACK, TIMEOUT, ROUTED, COMPLETED, TAKEN_OVER, ERROR
     node_key    text,
     payload     jsonb       NOT NULL DEFAULT '{}',
     created_at  timestamptz NOT NULL DEFAULT now()
@@ -1005,3 +1005,85 @@ CREATE TABLE IF NOT EXISTS template_variable (
     updated_at timestamptz  NOT NULL DEFAULT now(),
     CONSTRAINT template_variable_custom_label_check CHECK (source NOT LIKE 'CUSTOM:%' OR label IS NOT NULL)
 );
+
+-- ===== AI agents (docs/plans/21-ai-agents.md) =====
+-- The tenant's AI setup: at most one row, with its own provider key. A NULL text means the built-in wording in code.
+CREATE TABLE IF NOT EXISTS ai_config (
+    tenant_id            varchar(100) PRIMARY KEY,
+    provider             text         NOT NULL CONSTRAINT ai_config_provider_check
+                         CHECK (provider IN ('BEDROCK', 'ANTHROPIC', 'OPENAI', 'GEMINI', 'OPENAI_COMPATIBLE')),
+    base_url             text,                                -- OPENAI: optional (the India endpoint); OPENAI_COMPATIBLE: required; else NULL
+    model                text         NOT NULL,
+    effort               text         NOT NULL DEFAULT 'low' CONSTRAINT ai_config_effort_check CHECK (effort IN ('low', 'medium', 'high')),
+    api_key_enc          text         NOT NULL,               -- "v1:<iv>:<ciphertext+tag>" (CRM_ENCRYPTION_KEY), never returned
+    india_confirmed_by   uuid,                                -- the admin who confirmed that this route processes in India
+    india_confirmed_at   timestamptz,                         -- NULL = no patient message may be sent; a changed route clears it
+    business_context     text         CONSTRAINT ai_config_context_check CHECK (char_length(business_context) <= 8000),
+    disclosure_text_en   text         CONSTRAINT ai_config_disclosure_en_check CHECK (char_length(disclosure_text_en) <= 500),
+    disclosure_text_hi   text         CONSTRAINT ai_config_disclosure_hi_check CHECK (char_length(disclosure_text_hi) <= 500),
+    emergency_text_en    text         CONSTRAINT ai_config_emergency_en_check CHECK (char_length(emergency_text_en) <= 500),
+    emergency_text_hi    text         CONSTRAINT ai_config_emergency_hi_check CHECK (char_length(emergency_text_hi) <= 500),
+    enabled              boolean      NOT NULL DEFAULT false, -- the agent may see patients' messages: drafts for reps; needs india_confirmed_at
+    auto_reply           boolean      NOT NULL DEFAULT false, -- phase 4
+    max_replies_per_lead int          NOT NULL DEFAULT 3 CONSTRAINT ai_config_max_replies_check CHECK (max_replies_per_lead BETWEEN 1 AND 10),
+    daily_token_cap      int          CONSTRAINT ai_config_token_cap_check CHECK (daily_token_cap IS NULL OR daily_token_cap > 0),
+    updated_by           uuid         NOT NULL,
+    updated_at           timestamptz  NOT NULL DEFAULT now()
+);
+
+-- One row per model call: counts only, never a message, a name or a phone number
+CREATE TABLE IF NOT EXISTS ai_usage_log (
+    id                  bigserial    PRIMARY KEY,
+    mode                text         NOT NULL CONSTRAINT ai_usage_log_mode_check
+                        CHECK (mode IN ('TEST_KEY', 'PLAYGROUND', 'DRAFT', 'AUTO_REPLY', 'FLOW_STEP')),
+    outcome             text         NOT NULL CONSTRAINT ai_usage_log_outcome_check
+                        CHECK (outcome IN ('REPLIED', 'HANDOFF', 'EMERGENCY', 'REFUSED', 'UNUSABLE', 'STALE', 'ERROR')),
+    provider            text         NOT NULL,
+    model               text         NOT NULL,
+    deal_id             uuid,                                 -- no foreign key: the numbers outlive the lead
+    user_id             uuid,                                 -- who pressed Draft, used the Playground or tested the key
+    input_tokens        bigint       NOT NULL DEFAULT 0,      -- without the cached ones
+    output_tokens       bigint       NOT NULL DEFAULT 0,
+    cache_write_tokens  bigint       NOT NULL DEFAULT 0,
+    cache_read_tokens   bigint       NOT NULL DEFAULT 0,
+    latency_ms          int          NOT NULL,
+    created_at          timestamptz  NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ix_ai_usage_log_created ON ai_usage_log (created_at);
+
+-- What the hospital tells the agent: documents, for every branch or for one
+CREATE TABLE IF NOT EXISTS ai_knowledge_doc (
+    id          uuid         PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id   varchar(100) NOT NULL,
+    branch_id   uuid         REFERENCES branch(id),           -- NULL = every branch
+    title       text         NOT NULL CONSTRAINT ai_knowledge_doc_title_check CHECK (char_length(title) <= 200),
+    content     text         NOT NULL CONSTRAINT ai_knowledge_doc_content_check CHECK (char_length(content) <= 50000),
+    created_by  uuid         NOT NULL,
+    created_at  timestamptz  NOT NULL DEFAULT now(),
+    updated_by  uuid         NOT NULL,
+    updated_at  timestamptz  NOT NULL DEFAULT now()
+);
+
+-- The documents cut into pieces of about 800 characters, each starting with its title. Saving a document makes them again.
+CREATE TABLE IF NOT EXISTS ai_knowledge_chunk (
+    id           uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
+    doc_id       uuid        NOT NULL REFERENCES ai_knowledge_doc(id) ON DELETE CASCADE,
+    branch_id    uuid,                                        -- copied from the document, so the search needs no join
+    chunk_index  int         NOT NULL,
+    content      text        NOT NULL,
+    fts          tsvector    GENERATED ALWAYS AS (to_tsvector('simple', content)) STORED
+);
+CREATE INDEX IF NOT EXISTS ix_ai_knowledge_chunk_doc ON ai_knowledge_chunk (doc_id);
+CREATE INDEX IF NOT EXISTS ix_ai_knowledge_chunk_fts ON ai_knowledge_chunk USING gin (fts);
+
+-- AI agents, phase 4 (docs/plans/21-ai-agents.md): the agent answers a waiting lead
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS ai_paused boolean NOT NULL DEFAULT false;            -- the agent writes nothing here
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS ai_paused_reason text;                               -- HANDOFF: the agent gave it to a person; MANAGER: a manager paused it
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS ai_handoff_reason text;                              -- a code, never a patient's words; the web app has the sentence
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS ai_reply_count int NOT NULL DEFAULT 0;               -- the agent's replies since a new lead or a person's message
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS ai_answered_message_id uuid;                         -- the last message it answered: a repeated job never answers twice
+ALTER TABLE conversations DROP CONSTRAINT IF EXISTS conversations_ai_paused_reason_check;
+ALTER TABLE conversations ADD CONSTRAINT conversations_ai_paused_reason_check CHECK (ai_paused_reason IN ('HANDOFF', 'MANAGER'));
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS ai_generated boolean NOT NULL DEFAULT false;              -- the agent sent it on its own
+ALTER TABLE alert DROP CONSTRAINT IF EXISTS alert_type_check;
+ALTER TABLE alert ADD CONSTRAINT alert_type_check CHECK (type IN ('QUEUE_WAIT', 'ESCALATION', 'INTEGRATION_ERROR', 'AI_EMERGENCY', 'AI_LIMIT'));

@@ -117,6 +117,18 @@ crm:
     config-id: ${META_ES_CONFIG_ID:}
     app-secret: ${META_APP_SECRET:}
     webhook-verify-token: ${META_WEBHOOK_VERIFY_TOKEN:}
+  # AI agents (docs/plans/21-ai-agents.md). Each tenant saves its own provider and key on the AI Agents page; no key goes here.
+  ai:
+    timeout-seconds: 30          # one model call; it is tried once more on a network error or an overloaded provider
+    playground-per-minute: 20    # per user: every message costs the tenant tokens
+    draft-per-minute: 10         # Draft with AI, per user
+    draft-per-tenant-per-minute: 60
+    context-messages: 20         # how many of a conversation's latest messages the model sees
+    auto-reply-per-minute: 30    # the agent's own replies, per tenant
+    auto-reply-at-once: 4        # of the 8 job threads, so a slow provider can't hold up the inbound messages
+    owner-recent-reply-minutes: 30  # a person who wrote this recently is still answering: the agent stays quiet
+    # An OpenAI-compatible base URL must be https and must not point inside our own network. True only in tests.
+    allow-private-base-url: false
   whatsapp-api:
     # Tokens are saved per number in Settings. The base URL changes only in tests (a fake Meta server).
     graph-version: ${WA_GRAPH_VERSION:v25.0}

@@ -12,11 +12,14 @@ import com.kvs.crm.booking.service.SlotMath;
 import com.kvs.crm.booking.service.SlotService;
 import com.kvs.crm.channel.service.ContactMessenger;
 import com.kvs.crm.channel.service.TemplateService;
+import com.kvs.crm.contact.service.OptOutService;
+import com.kvs.crm.inbox.service.ConversationAgent;
 import com.kvs.crm.routing.service.BusinessHours;
 import com.kvs.crm.routing.service.RoutingEngine;
 import com.kvs.crm.sales.service.LeadBranch;
 import com.kvs.crm.web.ApiException;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -36,6 +39,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * Runs WhatsApp flows (plan 16): walks a customer through a flow's steps, stopping at each step that waits for a tap,
@@ -43,12 +47,16 @@ import java.util.UUID;
  * sender's advisory lock (WhatsAppInboundProcessor), so two messages from one customer are applied in order.
  *
  * Steps (flow_node.node_type): start, send_message, send_buttons, send_list (static rows, or rows from products,
- * doctors or branches), collect_input, condition, set_field, route, end. Edges are node keys in each step's config.
+ * doctors or branches), collect_input, ai_reply, condition, set_field, route, end. Edges are node keys in each step's config.
  *
  * Typed answers (collect_input): the step sends its question and waits for a text message, which is trimmed, checked
  * (min_length, and the field's own limit: lead.size 40, lead.address 300) and saved to save_to. A tap, a photo or a text
  * that fails the check is an unknown reply (the flow's policy re-asks, then routes). The run events hold the field and the
  * length of the text, never the text itself: an address is personal data.
+ *
+ * AI step (ai_reply, plan 21 phase 5): waits for texts, and the AI agent answers each one (ai/flow/FlowReplyJob, which comes back
+ * to agentReplied or agentHandedOff). It goes on by next when the customer is done or after maxTurns answers, and by handoff_next
+ * when a person is needed, a file came, or the agent is not available.
  *
  * Hand-over: start_flow ends this run (COMPLETED, "handed_over") and starts a run of another ACTIVE flow for the same lead, so a
  * flow can be split (an outside-hours flow hands to Lead intake, which hands a buyer to Product sale). The new run's vars hold
@@ -120,6 +128,14 @@ public class FlowEngine {
     /** The longest typed answer kept in a run variable (vars.<name>) */
     static final int INPUT_VAR_MAX = 300;
 
+    /** The most messages one ai_reply step answers, and the number when the step has none */
+    static final int AI_TURNS_MAX = 5;
+    static final int AI_TURNS_DEFAULT = 3;
+    /** The run variable that counts the answers of the ai_reply step the run stands at */
+    private static final String AI_TURNS = "ai_turns";
+    /** Our own words for a kind of message we don't support, as WhatsAppInboundProcessor stores them */
+    private static final Pattern OWN_WORDS = Pattern.compile("^\\[[a-z_]+ message]$");
+
     /** How a run ended up after advancing */
     enum Outcome { WAITING, ROUTED, COMPLETED, FAILED }
 
@@ -147,10 +163,14 @@ public class FlowEngine {
     private final Clock clock;
     private final TemplateService templates;
     private final FlowMedia media;
+    private final ConversationAgent conversations;
+    private final ApplicationEventPublisher events;
 
     public FlowEngine(JdbcTemplate jdbc, ObjectMapper json, ContactMessenger messenger, RoutingEngine routing, LeadBranch leadBranch,
                       BusinessHours hours, SlotService slotService, AppointmentService appointments, Clock clock, TemplateService templates,
-                      FlowMedia media) {
+                      FlowMedia media, ConversationAgent conversations, ApplicationEventPublisher events) {
+        this.conversations = conversations;
+        this.events = events;
         this.media = media;
         this.jdbc = jdbc;
         this.json = json;
@@ -331,6 +351,9 @@ public class FlowEngine {
             event(run, "REPLY", node.key(), payload("typed", text != null && replyId == null, "matched", "false"));
             return fallback(run, flow, nodes, node, now);
         }
+        if ("ai_reply".equals(node.type())) {
+            return atAgentStep(run, flow, nodes, node, replyId, text, now);
+        }
         Option picked = replyId == null ? null : options(node, run).stream()
                 .filter(o -> optionMatches(node, o, replyId)).findFirst().orElse(null);
         if (picked != null) {
@@ -501,6 +524,119 @@ public class FlowEngine {
         return !activeRuns("contact_id = ?", contactId).isEmpty();
     }
 
+    // ===== The AI step (plan 21, phase 5) =====
+
+    /**
+     * A question the agent may answer now: the run still stands at the step and nobody has answered. overtaken: the customer
+     * wrote again, and that text has its own job. told: this run has already said that it is automated.
+     */
+    public record AgentTurn(UUID runId, String nodeKey, UUID messageId, String metaMessageId, UUID dealId, UUID contactId, UUID conversationId,
+                            UUID owner, String instructions, int answers, int maxTurns, boolean told, boolean paused, boolean overtaken) {
+    }
+
+    /** A message at an ai_reply step. The model is not asked here: a job does it and comes back to agentReplied or agentHandedOff. */
+    private boolean atAgentStep(Run run, Flow flow, Map<String, Node> nodes, Node node, String replyId, String text, Instant now) {
+        if (replyId != null || OptOutService.isStop(text) || "[reaction message]".equals(text)) {
+            // A second tap on the button that led here, a STOP or a thumbs-up: not a question, and no reason to stop answering
+            event(run, "REPLY", node.key(), payload("replyId", replyId, "matched", "false"));
+            return true;
+        }
+        if (text == null || OWN_WORDS.matcher(text).matches()) {
+            // The agent can't see a photo or hear a voice note: a person must
+            event(run, "REPLY", node.key(), payload("typed", false, "matched", "false"));
+            leaveAgentStep(run, flow, nodes, node, "file", now);
+            return true;
+        }
+        event(run, "REPLY", node.key(), Map.of("length", text.length()));
+        jdbc.update("UPDATE flow_run SET last_advanced_at = ? WHERE id = ?", Timestamp.from(now), run.id()); // the timeout starts again
+        askAgent(run, node.key());
+        return true;
+    }
+
+    /** Whether the customer's first message still waits for its answer: the flow has sent and asked nothing for this lead */
+    private boolean nothingSaidYet(Run run) {
+        return Boolean.FALSE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM flow_run_event e JOIN flow_run r ON r.id = e.run_id "
+                + "WHERE r.deal_id = ? AND (e.event_type IN ('SENT', 'REPLY') OR (e.event_type = 'STARTED' AND e.payload ->> 'trigger' IS NOT NULL)))",
+                Boolean.class, run.dealId()));
+    }
+
+    /** Asks for an answer to the customer's latest message, when it is a text */
+    private void askAgent(Run run, String nodeKey) {
+        jdbc.query("SELECT * FROM (SELECT m.id, m.message_id, m.content_type, m.content_text FROM messages m JOIN deals d ON d.conversation_id = m.conversation_id "
+                        + "WHERE d.id = ? AND m.sender_type = 'customer' ORDER BY m.created_at DESC LIMIT 1) l WHERE l.content_type = 'text'",
+                rs -> {
+                    String text = rs.getString("content_text");
+                    if (text != null && !text.isBlank() && !OWN_WORDS.matcher(text).matches() && !OptOutService.isStop(text)) {
+                        events.publishEvent(new AgentAsked(run.id(), nodeKey, rs.getObject("id", UUID.class), rs.getString("message_id")));
+                    }
+                }, run.dealId());
+    }
+
+    /** Empty when the run has left the step, a person or an earlier job has answered, or the lead is closed */
+    public Optional<AgentTurn> agentTurn(AgentAsked asked) {
+        return jdbc.query("SELECT r.deal_id, r.contact_id, r.vars ->> '" + AI_TURNS + "' AS answers, n.config::text AS config, c.id AS conversation_id, "
+                        + "d.assigned_to, COALESCE(c.ai_paused AND c.ai_paused_reason = 'MANAGER', false) AS paused, " + ConversationAgent.OVERTAKEN + " AS overtaken, "
+                        + "EXISTS (SELECT 1 FROM flow_run_event e WHERE e.run_id = r.id AND e.event_type = 'AI_REPLY') AS told "
+                        + "FROM flow_run r JOIN flow_node n ON n.flow_id = r.flow_id AND n.node_key = r.current_node_key "
+                        + "JOIN deals d ON d.id = r.deal_id JOIN conversations c ON c.id = d.conversation_id "
+                        + "JOIN messages m ON m.id = ? AND m.conversation_id = c.id "
+                        + "WHERE r.id = ? AND r.status = 'ACTIVE' AND r.current_node_key = ? AND n.node_type = 'ai_reply' AND d.status = 'open' "
+                        + "AND c.ai_answered_message_id IS DISTINCT FROM m.id",
+                (rs, i) -> {
+                    JsonNode c = tree(rs.getString("config"));
+                    String answers = rs.getString("answers");
+                    return new AgentTurn(asked.runId(), asked.nodeKey(), asked.messageId(), asked.metaMessageId(), rs.getObject("deal_id", UUID.class),
+                            rs.getObject("contact_id", UUID.class), rs.getObject("conversation_id", UUID.class), rs.getObject("assigned_to", UUID.class),
+                            c.path("instructions").asText(""), answers == null ? 0 : Integer.parseInt(answers),
+                            Math.max(1, Math.min(AI_TURNS_MAX, c.path("maxTurns").asInt(AI_TURNS_DEFAULT))),
+                            rs.getBoolean("told"), rs.getBoolean("paused"), rs.getBoolean("overtaken"));
+                }, asked.messageId(), asked.runId(), asked.nodeKey()).stream().findFirst();
+    }
+
+    /**
+     * Sends the agent's answer and moves on when the customer is done or the step has answered enough. In a transaction that
+     * holds the sender's lock, after agentTurn was read again. A failed send ends the run and routes the lead, as any step's does.
+     */
+    public void agentReplied(AgentTurn turn, String reply, boolean done, Instant now) {
+        Run run = activeRuns("id = ?", turn.runId()).get(0);
+        try {
+            String metaId = messenger.sendText(run.contactId(), reply);
+            messenger.recordAgentMessage(turn.conversationId(), reply, metaId, now);
+        } catch (RuntimeException e) {
+            log.warn("Flow step {} could not send the agent's answer ({})", turn.nodeKey(), e.getClass().getSimpleName());
+            event(run, "ERROR", turn.nodeKey(), Map.of("error", "send_failed"));
+            end(run, "FAILED", "send_failed", now);
+            routeLead(run.dealId(), now);
+            return;
+        }
+        conversations.answered(turn.conversationId(), turn.messageId());
+        int answers = turn.answers() + 1;
+        saveVar(run, AI_TURNS, String.valueOf(answers));
+        event(run, "AI_REPLY", turn.nodeKey(), Map.of("answer", answers, "of", turn.maxTurns(), "done", done));
+        jdbc.update("UPDATE flow_run SET last_advanced_at = ? WHERE id = ?", Timestamp.from(now), run.id());
+        if (done || answers >= turn.maxTurns()) {
+            Map<String, Node> nodes = nodes(run.flowId());
+            advance(run, flow(run.flowId()), nodes, nodes.get(turn.nodeKey()).config().path("next").asText(null), now, true);
+        }
+    }
+
+    /** The agent can't or may not answer: the flow goes on by handoff_next. In a transaction that holds the sender's lock. */
+    public void agentHandedOff(AgentTurn turn, String reason, Instant now) {
+        Run run = activeRuns("id = ?", turn.runId()).get(0);
+        Map<String, Node> nodes = nodes(run.flowId());
+        leaveAgentStep(run, flow(run.flowId()), nodes, nodes.get(turn.nodeKey()), reason, now);
+    }
+
+    private void leaveAgentStep(Run run, Flow flow, Map<String, Node> nodes, Node node, String reason, Instant now) {
+        event(run, "AI_HANDOFF", node.key(), Map.of("reason", reason));
+        advance(run, flow, nodes, node.config().path("handoff_next").asText(null), now, true);
+    }
+
+    /** Routes the lead now, whatever the flow does next. For an emergency. */
+    public void routeNow(UUID dealId, Instant now) {
+        routeLead(dealId, now);
+    }
+
     // ===== Walking the steps =====
 
     /**
@@ -606,6 +742,15 @@ public class FlowEngine {
                         String metaId = messenger.sendText(run.contactId(), body);
                         record(run, "text", body, metaId, now);
                         return wait(run, node, now);
+                    }
+                    case "ai_reply" -> {
+                        saveVar(run, AI_TURNS, "0");
+                        boolean first = nothingSaidYet(run);
+                        Outcome waiting = wait(run, node, now);
+                        if (first) {
+                            askAgent(run, node.key());
+                        }
+                        return waiting;
                     }
                     case "ask_call_permission" -> {
                         String body = fill(FlowLogic.text(c.path("text")), run, now);

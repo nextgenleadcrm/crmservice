@@ -194,22 +194,35 @@ public class WhatsAppClient {
                         "components", components)));
     }
 
+    /** Marks the customer's message read and shows them "typing…" */
+    public void showTyping(String phoneNumberId, String customerMessageId) {
+        post(phoneNumberId, Map.of(
+                "messaging_product", "whatsapp",
+                "status", "read",
+                "message_id", customerMessageId,
+                "typing_indicator", Map.of("type", "text")));
+    }
+
     private String send(String phoneNumberId, Map<String, Object> payload) {
+        JsonNode response = post(phoneNumberId, payload);
+        String id = response == null ? null : response.path("messages").path(0).path("id").asText(null);
+        if (id == null || id.isBlank()) {
+            throw new IllegalStateException("WhatsApp accepted the request without a message ID");
+        }
+        return id;
+    }
+
+    private JsonNode post(String phoneNumberId, Map<String, Object> payload) {
         String accessToken = settings.accessToken(phoneNumberId);
         if (accessToken.isBlank()) {
             throw new IllegalStateException("No saved access token for WhatsApp number " + phoneNumberId + ". Connect the number in Settings.");
         }
-        JsonNode response = rest.post()
+        return rest.post()
                 .uri("/{version}/{phoneNumberId}/messages", props.graphVersion(), phoneNumberId)
                 .header("Authorization", "Bearer " + accessToken)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(payload)
                 .retrieve()
                 .body(JsonNode.class);
-        String id = response == null ? null : response.path("messages").path(0).path("id").asText(null);
-        if (id == null || id.isBlank()) {
-            throw new IllegalStateException("WhatsApp accepted the request without a message ID");
-        }
-        return id;
     }
 }

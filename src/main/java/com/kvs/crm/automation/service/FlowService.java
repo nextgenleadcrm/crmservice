@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.kvs.core.tenancy.TenantContext;
 import com.kvs.crm.auth.service.LeadAccess;
 import com.kvs.crm.auth.service.UserDirectory.UserRef;
+import com.kvs.crm.ai.config.AiConfigService;
 import com.kvs.crm.automation.service.FlowValidator.Issue;
 import com.kvs.crm.automation.service.FlowValidator.Node;
 import com.kvs.crm.web.ApiException;
@@ -109,9 +110,11 @@ public class FlowService {
     private final Clock clock;
     private final FlowEngine engine;
     private final FlowMedia media;
+    private final AiConfigService ai;
 
     public FlowService(JdbcTemplate jdbc, LeadAccess access, BotSettingsService botSettings, FlowSettingsService flowSettings,
-                       ObjectMapper json, Clock clock, FlowEngine engine, FlowMedia media) {
+                       ObjectMapper json, Clock clock, FlowEngine engine, FlowMedia media, AiConfigService ai) {
+        this.ai = ai;
         this.engine = engine;
         this.media = media;
         this.jdbc = jdbc;
@@ -393,10 +396,20 @@ public class FlowService {
         issues.addAll(keywordClashes(row));
         issues.addAll(buttonClashes(row));
         issues.addAll(handOverTargets(row.id(), checkable));
+        issues.addAll(aiStepsWithoutAgent(checkable));
         boolean canActivate = issues.stream().noneMatch(i -> "error".equals(i.severity()))
                 && !"ARCHIVED".equals(row.status());
         return new FlowDetail(row.id(), row.name(), row.description(), row.status(), row.triggerType(), row.triggerConfig(),
                 row.branchId(), row.entryKey(), row.version(), row.runCount(), nodes, issues, canActivate);
+    }
+
+    /** An AI step needs the agent switched on. Without it the step works, but every customer goes straight to a person. */
+    private List<Issue> aiStepsWithoutAgent(List<Node> nodes) {
+        List<Node> steps = nodes.stream().filter(n -> "ai_reply".equals(n.type())).toList();
+        if (steps.isEmpty() || ai.isLive()) {
+            return List.of();
+        }
+        return steps.stream().map(n -> new Issue("error", n.key(), "ai_not_configured", "Set up the AI agent and turn it on first")).toList();
     }
 
     /**

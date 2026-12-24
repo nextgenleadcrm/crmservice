@@ -38,12 +38,7 @@ public class LoadCalculator {
      * the reps of its own branch.
      */
     public List<RepLoad> snapshot(Instant now, UUID branchId) {
-        LocalDateTime local = now.atZone(BusinessHours.ZONE).toLocalDateTime();
-        Time time = Time.valueOf(local.toLocalTime());
-
-        Set<UUID> inShift = new HashSet<>(jdbc.queryForList(
-                "SELECT DISTINCT user_id FROM rep_shift WHERE day_of_week = ? AND start_time <= ? AND end_time > ?",
-                UUID.class, local.getDayOfWeek().getValue(), time, time));
+        Set<UUID> inShift = inShift(now);
 
         Map<UUID, Set<String>> skills = new HashMap<>();
         jdbc.query("SELECT rs.user_id, s.type, s.code FROM rep_skill rs JOIN skill s ON s.id = rs.skill_id", rs -> {
@@ -79,6 +74,19 @@ public class LoadCalculator {
                     inShift.contains(b.userId())));
         }
         return loads;
+    }
+
+    /** Whether the user is in shift now, ONLINE or not */
+    public boolean inShift(UUID userId, Instant now) {
+        return inShift(now).contains(userId);
+    }
+
+    private Set<UUID> inShift(Instant now) {
+        LocalDateTime local = now.atZone(BusinessHours.ZONE).toLocalDateTime();
+        Time time = Time.valueOf(local.toLocalTime());
+        return new HashSet<>(jdbc.queryForList(
+                "SELECT DISTINCT user_id FROM rep_shift WHERE day_of_week = ? AND start_time <= ? AND end_time > ?",
+                UUID.class, local.getDayOfWeek().getValue(), time, time));
     }
 
     private static String tenant() {

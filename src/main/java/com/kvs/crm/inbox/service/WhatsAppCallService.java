@@ -6,6 +6,7 @@ import com.kvs.crm.auth.service.UserDirectory.UserRef;
 import com.kvs.crm.channel.service.ChannelSettings;
 import com.kvs.crm.channel.service.MetaCallException;
 import com.kvs.crm.channel.service.MetaGraph;
+import com.kvs.crm.channel.service.SenderLock;
 import com.kvs.crm.channel.service.TemplateBindings;
 import com.kvs.crm.channel.service.TemplateBindings.Purpose;
 import com.kvs.crm.channel.service.TemplateService;
@@ -135,7 +136,7 @@ public class WhatsAppCallService {
             return;
         }
         // The same lock as an inbound message from this customer, so a call and a message don't open two leads
-        jdbc.query("SELECT pg_advisory_xact_lock(hashtext(?))", rs -> null, tenant() + ":" + (from != null ? from : fromUserId));
+        SenderLock.take(jdbc, from != null ? from : fromUserId);
         if (Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM whatsapp_call WHERE id = ?)", Boolean.class, id))) {
             return; // already applied
         }
