@@ -42,6 +42,7 @@ class LeadApiIT {
     @Autowired LeadStageService stages;
     @Autowired ManualAssignService assigns;
     @Autowired TeamBoard team;
+    @Autowired com.kvs.crm.routing.controller.RoutingManagerController routing;
     @Autowired JdbcTemplate jdbc;
 
     @BeforeEach
@@ -279,8 +280,6 @@ class LeadApiIT {
     void managerReassignLogsTheReasonAndTheHistoryShowsBothOwners() {
         UUID lead = leadOwnedBy(RAVI);
 
-        assertThatThrownBy(() -> TenantContext.runAs(TENANT, () -> assigns.reassign(REP_RAVI, lead, MEENA, "try", NOW)))
-                .isInstanceOf(ApiException.class).extracting("code").isEqualTo("managers_only");
         // the reason is optional: a blank one is accepted and stored as no note
         TenantContext.runAs(TENANT, () -> assigns.reassign(MANAGER_USER, lead, MEENA, "  ", NOW));
         assertThat(jdbc.queryForObject("SELECT note FROM " + SCHEMA + ".assignment WHERE deal_id = ? ORDER BY created_at DESC LIMIT 1", String.class, lead)).isNull();
@@ -290,6 +289,63 @@ class LeadApiIT {
         assertThat(jdbc.queryForObject("SELECT assigned_to FROM " + SCHEMA + ".deals WHERE id = ?", UUID.class, lead)).isEqualTo(MEENA);
         var history = TenantContext.callAs(TENANT, () -> queries.detail(MANAGER_USER, lead, NOW)).get("history");
         assertThat(history.toString()).contains("MANUAL").contains("Meena speaks Hindi");
+    }
+
+    @Test
+    void aRepHandsOverTheirOwnOpenLeadAndNoOtherOne() {
+        UUID lead = leadOwnedBy(RAVI);
+        assertThatThrownBy(() -> TenantContext.runAs(TENANT, () -> assigns.reassign(REP_MEENA, lead, MEENA, null, NOW)))
+                .isInstanceOf(ApiException.class).extracting("code").isEqualTo("not_found");
+        assertThatThrownBy(() -> TenantContext.runAs(TENANT, () -> assigns.reassign(REP_RAVI, lead, RAVI, null, NOW)))
+                .isInstanceOf(ApiException.class).extracting("code").isEqualTo("already_owner");
+
+        TenantContext.runAs(TENANT, () -> assigns.reassign(REP_RAVI, lead, MEENA, "Speaks Hindi", NOW));
+        assertThat(jdbc.queryForObject("SELECT assigned_to FROM " + SCHEMA + ".deals WHERE id = ?", UUID.class, lead)).isEqualTo(MEENA);
+        assertThat(jdbc.queryForMap("SELECT reason, note, from_user_id, created_by FROM " + SCHEMA + ".assignment WHERE deal_id = ? "
+                + "ORDER BY created_at DESC LIMIT 1", lead))
+                .containsEntry("reason", "MANUAL").containsEntry("note", "Speaks Hindi")
+                .containsEntry("from_user_id", RAVI).containsEntry("created_by", RAVI);
+        // it is no longer theirs to give
+        assertThatThrownBy(() -> TenantContext.runAs(TENANT, () -> assigns.reassign(REP_RAVI, lead, KIRAN, null, NOW)))
+                .isInstanceOf(ApiException.class).extracting("code").isEqualTo("not_found");
+
+        // a lead nobody owns, and a closed one
+        UUID queued = newLead(jdbc, null, null);
+        assertThatThrownBy(() -> TenantContext.runAs(TENANT, () -> assigns.reassign(REP_RAVI, queued, MEENA, null, NOW)))
+                .isInstanceOf(ApiException.class).extracting("code").isEqualTo("not_found");
+        jdbc.update("UPDATE " + SCHEMA + ".deals SET status = 'won' WHERE id = ?", lead);
+        assertThatThrownBy(() -> TenantContext.runAs(TENANT, () -> assigns.reassign(REP_MEENA, lead, RAVI, null, NOW)))
+                .isInstanceOf(ApiException.class).extracting("code").isEqualTo("lead_closed");
+    }
+
+    @Test
+    void aRepSeesWhoCanTakeTheLeadButNotTheTeamBoard() {
+        java.security.Principal ravi = () -> jdbc.queryForObject("SELECT email FROM common.users WHERE id = ?", String.class, RAVI);
+        var people = (java.util.List<java.util.Map<String, Object>>) TenantContext.callAs(TENANT, () -> routing.assignees(ravi)).getBody();
+        assertThat(people).extracting(p -> p.get("userId")).contains(MEENA, MANAGER);
+        assertThat(people).allSatisfy(p -> assertThat(p).containsKeys("name", "load").doesNotContainKeys("branches", "oldestUnansweredSince"));
+        assertThatThrownBy(() -> TenantContext.callAs(TENANT, () -> routing.team(ravi)))
+                .isInstanceOf(ApiException.class).extracting("code").isEqualTo("managers_only");
+        assertThatThrownBy(() -> TenantContext.callAs(TENANT, () -> routing.managers(ravi)))
+                .isInstanceOf(ApiException.class).extracting("code").isEqualTo("managers_only");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void theTeamPageListsTheTenantsManagersAndOnlyAnAdminGetsTheirContact() {
+        leadOwnedBy(MANAGER);
+        java.security.Principal manager = () -> jdbc.queryForObject("SELECT email FROM common.users WHERE id = ?", String.class, MANAGER);
+        java.security.Principal admin = () -> jdbc.queryForObject(
+                "SELECT email FROM common.users WHERE role = 'ADMIN' AND active AND tenant_id = ? ORDER BY created_at, id LIMIT 1", String.class, TENANT);
+
+        var seenByManager = (java.util.List<java.util.Map<String, Object>>) TenantContext.callAs(TENANT, () -> routing.managers(manager)).getBody();
+        var seenByAdmin = (java.util.List<java.util.Map<String, Object>>) TenantContext.callAs(TENANT, () -> routing.managers(admin)).getBody();
+
+        assertThat(seenByAdmin).extracting(m -> m.get("userId")).contains(MANAGER).doesNotContain(RAVI, MEENA)
+                .hasSize(jdbc.queryForObject("SELECT count(*) FROM common.users WHERE role = 'MANAGER' AND active AND tenant_id = ?", Integer.class, TENANT));
+        assertThat(seenByAdmin).filteredOn(m -> MANAGER.equals(m.get("userId"))).singleElement()
+                .satisfies(m -> assertThat(m).containsEntry("activeLeads", 1L).containsEntry("email", manager.getName()).containsKeys("phone", "branches"));
+        assertThat(seenByManager).hasSameSizeAs(seenByAdmin).allSatisfy(m -> assertThat(m).doesNotContainKeys("email", "phone"));
     }
 
     @Test

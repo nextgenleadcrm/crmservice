@@ -15,7 +15,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
-/** Each rep's status, shift, load and capacity, for the manager's team board */
+/** Each rep's status, shift, load and capacity, and the tenant's managers, for the Team page */
 @Service
 public class TeamBoard {
 
@@ -46,6 +46,32 @@ public class TeamBoard {
         return list;
     }
 
+    /**
+     * The tenant's active managers for the Team page: name, branches and open leads. They have no capacity or shift, since the
+     * engine gives leads only to reps. The email and phone are for the admin's editor, so only an admin gets them.
+     */
+    public List<Map<String, Object>> managers(boolean withContact) {
+        Map<UUID, List<Map<String, Object>>> branchesByUser = branchesByUser();
+        List<Map<String, Object>> list = new ArrayList<>();
+        for (Map<String, Object> m : jdbc.queryForList(
+                "SELECT u.id, u.name, u.email, u.phone_e164, "
+                        + "(SELECT count(*) FROM deals d WHERE d.assigned_to = u.id AND d.status = 'open') AS active_leads "
+                        + "FROM common.users u WHERE u.role = 'MANAGER' AND u.active AND u.tenant_id = ? ORDER BY u.name", tenant())) {
+            Map<String, Object> row = new java.util.LinkedHashMap<>();
+            row.put("userId", m.get("id"));
+            row.put("role", "MANAGER");
+            row.put("name", m.get("name"));
+            row.put("activeLeads", ((Number) m.get("active_leads")).longValue());
+            row.put("branches", branchesByUser.getOrDefault((UUID) m.get("id"), List.of()));
+            if (withContact) {
+                row.put("email", m.get("email"));
+                row.put("phone", m.get("phone_e164"));
+            }
+            list.add(row);
+        }
+        return list;
+    }
+
     public List<Map<String, Object>> board(Instant now) {
         var local = now.atZone(BusinessHours.ZONE);
         Set<UUID> inShift = new HashSet<>(jdbc.queryForList(
@@ -62,13 +88,7 @@ public class TeamBoard {
                         + "WHERE u.role = 'REP' AND u.active AND u.tenant_id = ? ORDER BY u.name",
                 Timestamp.from(now.minus(Duration.ofHours(1))), tenant());
 
-        // Which branches each rep works at, for the team board's chips and the rep editor
-        Map<UUID, List<Map<String, Object>>> branchesByUser = new java.util.HashMap<>();
-        jdbc.query("SELECT ub.user_id, b.id::text AS id, b.name FROM user_branch ub JOIN branch b ON b.id = ub.branch_id "
-                + "ORDER BY b.created_at", rs -> {
-            branchesByUser.computeIfAbsent(rs.getObject("user_id", UUID.class), k -> new ArrayList<>())
-                    .add(Map.of("id", rs.getString("id"), "name", rs.getString("name")));
-        });
+        Map<UUID, List<Map<String, Object>>> branchesByUser = branchesByUser();
 
         List<Map<String, Object>> board = new ArrayList<>();
         for (Map<String, Object> r : rows) {
@@ -92,6 +112,17 @@ public class TeamBoard {
             board.add(m);
         }
         return board;
+    }
+
+    /** Which branches each person works at, for the Team page's chips and the editors */
+    private Map<UUID, List<Map<String, Object>>> branchesByUser() {
+        Map<UUID, List<Map<String, Object>>> byUser = new java.util.HashMap<>();
+        jdbc.query("SELECT ub.user_id, b.id::text AS id, b.name FROM user_branch ub JOIN branch b ON b.id = ub.branch_id "
+                + "ORDER BY b.created_at", rs -> {
+            byUser.computeIfAbsent(rs.getObject("user_id", UUID.class), k -> new ArrayList<>())
+                    .add(Map.of("id", rs.getString("id"), "name", rs.getString("name")));
+        });
+        return byUser;
     }
 
     private static String tenant() {

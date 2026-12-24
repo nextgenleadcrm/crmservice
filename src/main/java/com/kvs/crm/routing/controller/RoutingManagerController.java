@@ -20,9 +20,10 @@ import com.kvs.crm.web.ApiException;
 import java.math.BigDecimal;
 import java.security.Principal;
 import java.time.Clock;
+import java.util.Set;
 import java.util.UUID;
 
-/** Manager endpoints: the team board, manual reassignment, and a rep's capacity settings */
+/** The team board and a rep's capacity settings (managers), and manual reassignment (managers, and a rep for their own lead) */
 @RestController
 @RequestMapping("/api/v1/routing")
 public class RoutingManagerController {
@@ -32,6 +33,8 @@ public class RoutingManagerController {
 
     public record CapacityRequest(Integer maxActiveLeads, Integer maxNewPerHour, String weight) {
     }
+
+    private static final Set<String> PICKER_FIELDS = Set.of("userId", "name", "role", "status", "inShift", "activeLeads", "capacity", "load");
 
     private final TeamBoard team;
     private final ManualAssignService assigns;
@@ -57,11 +60,23 @@ public class RoutingManagerController {
         return ResponseEntity.ok(team.board(clock.instant()));
     }
 
+    /** The managers, listed under the reps on the Team page. Only an admin may change them, so only an admin gets their contact. */
+    @GetMapping("/managers")
+    public ResponseEntity<Object> managers(Principal principal) {
+        UserRef caller = currentUser.require(principal);
+        access.requireManager(caller);
+        return ResponseEntity.ok(team.managers(caller.isAdmin()));
+    }
+
+    /** Who a lead can go to. A rep gets what the picker shows of each person, not the rest of the team board. */
     @GetMapping("/assignees")
     public ResponseEntity<Object> assignees(Principal principal) {
         UserRef caller = currentUser.require(principal);
-        access.requireManager(caller);
-        return ResponseEntity.ok(team.assignees(clock.instant()));
+        var people = team.assignees(clock.instant());
+        if (!caller.isManager()) {
+            people.forEach(p -> p.keySet().retainAll(PICKER_FIELDS));
+        }
+        return ResponseEntity.ok(people);
     }
 
     @PostMapping("/leads/{id}/assign")

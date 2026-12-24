@@ -6,7 +6,6 @@ import com.kvs.crm.notification.service.LiveEvent;
 import org.springframework.context.ApplicationEventPublisher;
 
 import java.util.Map;
-import com.kvs.crm.auth.service.LeadAccess;
 import com.kvs.crm.web.ApiException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -17,33 +16,39 @@ import java.time.Instant;
 import java.util.UUID;
 
 /**
- * A manager gives an open lead to a rep. The reason is optional and, when given, kept in the assignment history, with the manager as
- * the one who made the change. This bypasses the engine, as 04-routing-engine.md describes.
+ * A manager gives an open lead to a rep, or a rep hands over an open lead of their own. The reason is optional and, when given,
+ * kept in the assignment history, with the caller as the one who made the change. This bypasses the engine, as 04-routing-engine.md describes.
  */
 @Service
 public class ManualAssignService {
 
-    private final JdbcTemplate jdbc;
-    private final LeadAccess access;
+    private record Current(String status, UUID owner) {
+    }
 
+    private final JdbcTemplate jdbc;
     private final ApplicationEventPublisher events;
 
-    public ManualAssignService(JdbcTemplate jdbc, LeadAccess access, ApplicationEventPublisher events) {
+    public ManualAssignService(JdbcTemplate jdbc, ApplicationEventPublisher events) {
         this.jdbc = jdbc;
-        this.access = access;
         this.events = events;
     }
 
     @Transactional
     public void reassign(UserRef caller, UUID dealId, UUID toUser, String note, Instant now) {
-        access.requireManager(caller);
         String reason = note == null || note.isBlank() ? null : note.trim();
-        String status = jdbc.query("SELECT status FROM deals WHERE id = ?", rs -> rs.next() ? rs.getString(1) : null, dealId);
-        if (status == null) {
+        // Locked, so a rep can't hand over a lead that is being given to somebody else at the same moment
+        Current lead = jdbc.query("SELECT status, assigned_to FROM deals WHERE id = ? FOR UPDATE",
+                rs -> rs.next() ? new Current(rs.getString(1), rs.getObject(2, UUID.class)) : null, dealId);
+        // Another rep's lead is answered as not found, as in LeadAccess
+        if (lead == null || (!caller.isManager() && !caller.id().equals(lead.owner()))) {
             throw ApiException.notFound();
         }
-        if (!"open".equals(status)) {
+        if (!"open".equals(lead.status())) {
             throw ApiException.conflict("lead_closed", "Only open leads can be assigned");
+        }
+        // It would only start the rep's own reply clock again
+        if (!caller.isManager() && caller.id().equals(toUser)) {
+            throw ApiException.badRequest("already_owner", "The lead is already yours");
         }
         String tenant = TenantContext.current().orElseThrow(() -> new IllegalStateException("No tenant in context"));
         // common.users holds every tenant's users: a lead may go only to this tenant's rep or manager
@@ -55,7 +60,7 @@ public class ManualAssignService {
         }
 
         Timestamp at = Timestamp.from(now);
-        UUID from = jdbc.queryForObject("SELECT assigned_to FROM deals WHERE id = ?", UUID.class, dealId);
+        UUID from = lead.owner();
         jdbc.update("UPDATE deals SET assigned_to = ?, version = version + 1, updated_at = ? WHERE id = ?", toUser, at, dealId);
         jdbc.update("UPDATE conversations SET assigned_agent_id = ?, updated_at = ? "
                 + "WHERE id = (SELECT conversation_id FROM deals WHERE id = ?)", toUser, at, dealId);
@@ -63,7 +68,7 @@ public class ManualAssignService {
                 + "ON CONFLICT (deal_id) DO UPDATE SET assigned_at = EXCLUDED.assigned_at, queued_at = NULL", dealId, tenant, at);
         jdbc.update("INSERT INTO assignment (tenant_id, deal_id, from_user_id, to_user_id, reason, note, created_by, created_at) "
                 + "VALUES (?, ?, ?, ?, 'MANUAL', ?, ?, ?)", tenant, dealId, from, toUser, reason, caller.id(), at);
-        Map<String, Object> data = Map.of("dealId", dealId, "reason", reason == null ? "Assigned by a manager" : reason);
+        Map<String, Object> data = Map.of("dealId", dealId, "reason", reason != null ? reason : caller.isManager() ? "Assigned by a manager" : "Handed over by another rep");
         events.publishEvent(LiveEvent.toOwnerAndManagers(tenant, toUser, "lead.reassigned", data));
         if (from != null && !from.equals(toUser)) {
             events.publishEvent(LiveEvent.toRep(tenant, from, "lead.reassigned", data));
