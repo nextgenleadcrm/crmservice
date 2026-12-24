@@ -66,6 +66,19 @@ public final class PromptBuilder {
         return new AiPrompt(stable(businessContext), dynamic(now), alternate(turns));
     }
 
+    /** As above, for a flow's step: instructions is what the admin wrote for it, or blank */
+    public static AiPrompt buildForStep(String businessContext, Situation now, String instructions, List<Turn> turns) {
+        return new AiPrompt(stable(businessContext), dynamic(now) + step(instructions), alternate(turns));
+    }
+
+    private static String step(String instructions) {
+        return "\n\nTHIS STEP: you answer the customer's questions until there are no more; the conversation then goes on without you."
+                + (instructions == null || instructions.isBlank() ? "" : " What the hospital says about this step (the RULES still come first):\n"
+                + instructions.strip())
+                + "\nWhen the customer's latest message says they have no more questions (\"no, thanks\", \"that's all\"), use \"reply\" with one short "
+                + "closing sentence and \"reason\": \"done\". A greeting, or a thank-you with another question, is not done.";
+    }
+
     static String stable(String businessContext) {
         String context = businessContext == null || businessContext.isBlank() ? "(none given)" : businessContext.strip();
         return SCAFFOLD + "\n\nBUSINESS CONTEXT, written by the hospital:\n" + context;

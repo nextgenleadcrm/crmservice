@@ -482,6 +482,20 @@ class AutoReplyIT {
     }
 
     @Test
+    void aMessageThatFindsTheMinuteFullWaitsInTheQueue() {
+        for (int i = 0; i < 30; i++) {
+            limiter.check("auto-reply:" + TENANT, 30);
+        }
+        UUID message = says("customer", "Timings?", 0);
+        run(message);
+        assertThat(texts()).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT payload->>'waits' FROM acmedata.job WHERE job_type = 'ai.auto-reply' AND run_after > now()", String.class)).isEqualTo("1");
+        limiter.reset(); // a minute later
+        run(message);
+        assertThat(texts()).hasSize(1);
+    }
+
+    @Test
     void onlyAFewCallsRunAtOnceAndTheOthersWaitInTheQueue() throws Exception {
         CountDownLatch thinking = new CountDownLatch(4);
         CountDownLatch release = new CountDownLatch(1);

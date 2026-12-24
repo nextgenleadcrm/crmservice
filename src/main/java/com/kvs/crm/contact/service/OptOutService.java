@@ -51,6 +51,11 @@ public class OptOutService {
         return Change.NONE;
     }
 
+    /** Whether the whole message is a STOP word, which is not a question for the bot or the agent */
+    public static boolean isStop(String text) {
+        return STOP_WORDS.contains(normalise(text));
+    }
+
     /** Sets or clears the opt-out by hand (a manager, when the customer asks on a call). Access is checked by the caller. */
     public void set(UUID contactId, boolean optedOut, Instant at) {
         if (optedOut) {

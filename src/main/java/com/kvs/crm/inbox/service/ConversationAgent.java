@@ -53,6 +53,11 @@ public class ConversationAgent {
                 + "WHERE c.id = ? AND NOT c.ai_paused AND " + SAME_OWNER, reason, conversationId, text(owner)) > 0;
     }
 
+    /** A flow's AI step answered this message, so the automatic reply must not answer it again once the flow has ended */
+    public void answered(UUID conversationId, UUID messageId) {
+        jdbc.update("UPDATE conversations SET ai_answered_message_id = ? WHERE id = ?", messageId, conversationId);
+    }
+
     public void pause(UUID conversationId) {
         jdbc.update("UPDATE conversations SET ai_paused = true, ai_paused_reason = 'MANAGER', ai_handoff_reason = NULL WHERE id = ?", conversationId);
     }

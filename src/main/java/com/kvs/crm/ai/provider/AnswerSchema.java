@@ -7,8 +7,10 @@ import java.util.Map;
 public final class AnswerSchema {
 
     public static final List<String> ACTIONS = List.of("reply", "handoff", "emergency");
+    /** With a reply: the customer has no more questions. Only the prompt of a flow step asks for it. */
+    public static final String DONE = "done";
     public static final List<String> REASONS =
-            List.of("none", "asked_for_human", "medical", "complaint", "not_in_knowledge", "booking", "other");
+            List.of("none", DONE, "asked_for_human", "medical", "complaint", "not_in_knowledge", "booking", "other");
     public static final List<String> LANGUAGES = List.of("en", "hi", "other");
 
     /** A JSON schema both Claude's and OpenAI's strict modes accept: every field required, nothing extra */

@@ -102,4 +102,15 @@ class PromptAndAnswerTest {
     void aCodeFenceAroundTheJsonIsAccepted() {
         assertThat(reader.read(done("```json\n" + json("reply", "Hello", "none", "en") + "\n```"), TEXTS, false).reply()).isEqualTo("Hello");
     }
+
+    @Test
+    void doneIsOnlyForAReply() {
+        AgentAnswer closing = reader.read(done(json("reply", "Happy to help.", "done", "en")), TEXTS, false);
+        assertThat(closing.done()).isTrue();
+        assertThat(closing.reason()).isEqualTo("none");
+        assertThat(reader.read(done(json("reply", "Hello", "none", "en")), TEXTS, false).done()).isFalse();
+        AgentAnswer handoff = reader.read(done(json("handoff", "", "done", "en")), TEXTS, false);
+        assertThat(handoff.done()).isFalse();
+        assertThat(handoff.reason()).isEqualTo("other");
+    }
 }

@@ -15,8 +15,8 @@ import java.util.UUID;
 @Slf4j
 public class AiUsageLog {
 
-    /** Where the call came from. FLOW_STEP (phase 5) is in the table's check already. */
-    public enum Mode { TEST_KEY, PLAYGROUND, DRAFT, AUTO_REPLY }
+    /** Where the call came from */
+    public enum Mode { TEST_KEY, PLAYGROUND, DRAFT, AUTO_REPLY, FLOW_STEP }
 
     /** Who asked, and for which lead. The lead is null outside a lead. */
     public record Call(Mode mode, UUID userId, UUID dealId) {

@@ -4,12 +4,10 @@ import com.kvs.core.tenancy.TenantContext;
 import com.kvs.crm.ai.autoreply.AutoReplyGate.Waiting;
 import com.kvs.crm.ai.config.AiConfigService;
 import com.kvs.crm.ai.config.AiConfigService.Ready;
-import com.kvs.crm.ai.config.AiRateLimiter;
 import com.kvs.crm.ai.draft.LeadPrompts;
 import com.kvs.crm.ai.draft.LeadPrompts.Lead;
 import com.kvs.crm.ai.prompt.AgentAnswer;
 import com.kvs.crm.ai.prompt.AgentAnswer.Action;
-import com.kvs.crm.ai.provider.AiProperties;
 import com.kvs.crm.ai.usage.AgentRunner;
 import com.kvs.crm.ai.usage.AiUsageLog.Call;
 import com.kvs.crm.ai.usage.AiUsageLog.Mode;
@@ -23,7 +21,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.sql.Timestamp;
 import java.time.Clock;
 import java.util.Map;
 import java.util.Objects;
@@ -39,34 +36,33 @@ import java.util.UUID;
 @Service
 public class AutoReplyService {
 
-    static final String EMERGENCY = "emergency";
     static final String REPLY_LIMIT = "reply_limit";
 
     private final AiConfigService config;
     private final AutoReplyGate gate;
     private final DailyLimit dailyLimit;
-    private final AiRateLimiter limiter;
-    private final AiProperties props;
+    private final AgentLine line;
     private final LeadPrompts prompts;
     private final AgentRunner agent;
     private final ConversationAgent conversations;
+    private final EmergencyAlert emergencies;
     private final ContactMessenger messenger;
     private final ApplicationEventPublisher events;
     private final TransactionTemplate tx;
     private final JdbcTemplate jdbc;
     private final Clock clock;
 
-    public AutoReplyService(AiConfigService config, AutoReplyGate gate, DailyLimit dailyLimit, AiRateLimiter limiter, AiProperties props,
-                            LeadPrompts prompts, AgentRunner agent, ConversationAgent conversations, ContactMessenger messenger,
+    public AutoReplyService(AiConfigService config, AutoReplyGate gate, DailyLimit dailyLimit, AgentLine line,
+                            LeadPrompts prompts, AgentRunner agent, ConversationAgent conversations, EmergencyAlert emergencies, ContactMessenger messenger,
                             ApplicationEventPublisher events, TransactionTemplate tx, JdbcTemplate jdbc, Clock clock) {
         this.config = config;
         this.gate = gate;
         this.dailyLimit = dailyLimit;
-        this.limiter = limiter;
-        this.props = props;
+        this.line = line;
         this.prompts = prompts;
         this.agent = agent;
         this.conversations = conversations;
+        this.emergencies = emergencies;
         this.messenger = messenger;
         this.events = events;
         this.tx = tx;
@@ -103,7 +99,7 @@ public class AutoReplyService {
     /** Empty when the call failed, or its answer came too late */
     private Optional<AgentAnswer> ask(Ready ready, Waiting waiting) {
         try {
-            limiter.check("auto-reply:" + tenant(), props.autoReplyPerMinute());
+            line.takeCall();
             Lead lead = prompts.lead(waiting.dealId());
             var prompt = prompts.prompt(ready, lead, prompts.turns(lead));
             showTyping(waiting);
@@ -132,17 +128,10 @@ public class AutoReplyService {
     /** The people first, then the text: a failed send must not lose the alert */
     private void emergency(Waiting waiting, String text) {
         boolean ours = Boolean.TRUE.equals(tx.execute(status -> {
-            if (!conversations.handOff(waiting.conversationId(), waiting.owner(), EMERGENCY)) {
+            if (!conversations.handOff(waiting.conversationId(), waiting.owner(), EmergencyAlert.REASON)) {
                 return false;
             }
-            // The queue drains the oldest first. This alert replaces the one for a long wait.
-            jdbc.update("UPDATE lead_routing SET queued_at = LEAST(queued_at, (SELECT min(q.queued_at) FROM lead_routing q) - interval '1 second'), "
-                    + "queued_alert_sent = true WHERE deal_id = ? AND queued_at IS NOT NULL", waiting.dealId());
-            String message = "Possible emergency: a customer needs a person now.";
-            jdbc.update("INSERT INTO alert (tenant_id, type, deal_id, message, created_at) VALUES (?, 'AI_EMERGENCY', ?, ?, ?)",
-                    tenant(), waiting.dealId(), message, Timestamp.from(clock.instant()));
-            events.publishEvent(LiveEvent.toOwnerAndManagers(tenant(), waiting.owner(), "alert.created",
-                    Map.of("type", "AI_EMERGENCY", "dealId", waiting.dealId(), "message", message)));
+            emergencies.raise(waiting.dealId(), waiting.owner());
             return true;
         }));
         if (ours) {

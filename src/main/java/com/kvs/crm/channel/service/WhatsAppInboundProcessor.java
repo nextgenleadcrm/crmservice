@@ -103,8 +103,7 @@ public class WhatsAppInboundProcessor {
             log.warn("Skipping an inbound WhatsApp message without an id or a sender");
             return;
         }
-        // Per tenant and sender. Advisory locks are database-wide, so the tenant is part of the key.
-        jdbc.query("SELECT pg_advisory_xact_lock(hashtext(?))", rs -> null, TenantContext.current() + ":" + senderKey);
+        SenderLock.take(jdbc, senderKey);
 
         if (messages.existsByMessageId(messageId)) {
             return; // duplicate delivery: nothing changes

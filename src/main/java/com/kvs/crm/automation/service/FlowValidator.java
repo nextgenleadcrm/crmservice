@@ -31,10 +31,10 @@ public final class FlowValidator {
     static final String ERROR = "error";
     static final String WARNING = "warning";
 
-    static final Set<String> TYPES = Set.of("start", "send_message", "send_link", "send_image", "send_document", "send_buttons", "send_list", "collect_input", "condition", "set_field", "book_appointment",
+    static final Set<String> TYPES = Set.of("start", "send_message", "send_link", "send_image", "send_document", "send_buttons", "send_list", "collect_input", "ai_reply", "condition", "set_field", "book_appointment",
             "ask_call_permission", "wait_call_permission", "send_template", "start_flow", "route", "end");
     /** Steps that wait for the customer; a loop must pass through one of them */
-    static final Set<String> WAITING = Set.of("send_buttons", "send_list", "collect_input", "wait_call_permission");
+    static final Set<String> WAITING = Set.of("send_buttons", "send_list", "collect_input", "ai_reply", "wait_call_permission");
     /** The languages a send_template step can pick (the tenant's templates are English or Hindi) */
     static final Set<String> TEMPLATE_LANGUAGES = Set.of("en", "hi");
     static final Set<String> SUBJECTS = Set.of("contact.language", "lead.product", "lead.doctor", "count.doctors", "count.branches",
@@ -49,6 +49,8 @@ public final class FlowValidator {
     static final int MAX_BUTTONS = 3;
     /** Meta's limit for a picture's caption */
     static final int CAPTION_MAX = 1024;
+    /** What an admin may write for one AI step; the hospital's own text belongs in the AI setup */
+    static final int AI_INSTRUCTIONS_MAX = 2000;
 
     private FlowValidator() {
     }
@@ -145,6 +147,10 @@ public final class FlowValidator {
             case "wait_call_permission" -> {
                 t.add(ref(c, "accept_next"));
                 t.add(ref(c, "reject_next"));
+            }
+            case "ai_reply" -> {
+                t.add(ref(c, "next"));
+                t.add(ref(c, "handoff_next"));
             }
             case "book_appointment" -> {
                 t.add(ref(c, "next"));
@@ -290,6 +296,16 @@ public final class FlowValidator {
                     if (!c.path("min_length").isInt() || min < 1 || min > max) {
                         out.add(new Issue(ERROR, key, "bad_min_length", "The minimum length is 1 to " + max + " characters"));
                     }
+                }
+            }
+            case "ai_reply" -> {
+                // Whether the AI agent is set up is FlowService's to check (ai_not_configured)
+                int turns = c.path("maxTurns").asInt(-1);
+                if (c.has("maxTurns") && (!c.path("maxTurns").isInt() || turns < 1 || turns > FlowEngine.AI_TURNS_MAX)) {
+                    out.add(new Issue(ERROR, key, "bad_max_turns", "The AI agent answers 1 to " + FlowEngine.AI_TURNS_MAX + " messages"));
+                }
+                if (c.path("instructions").asText("").length() > AI_INSTRUCTIONS_MAX) {
+                    out.add(new Issue(ERROR, key, "instructions_too_long", "The instructions are longer than " + AI_INSTRUCTIONS_MAX + " characters"));
                 }
             }
             case "set_field" -> {

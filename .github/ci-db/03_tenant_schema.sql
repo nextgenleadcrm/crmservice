@@ -381,7 +381,7 @@ CREATE TABLE IF NOT EXISTS flow_node (
     id          uuid  PRIMARY KEY DEFAULT gen_random_uuid(),
     flow_id     uuid  NOT NULL REFERENCES flow(id) ON DELETE CASCADE,
     node_key    text  NOT NULL CHECK (node_key ~ '^[a-z0-9_]{1,40}$'),
-    node_type   text  NOT NULL CHECK (node_type IN ('start', 'send_message', 'send_link', 'send_image', 'send_document', 'send_buttons', 'send_list', 'collect_input', 'condition',
+    node_type   text  NOT NULL CHECK (node_type IN ('start', 'send_message', 'send_link', 'send_image', 'send_document', 'send_buttons', 'send_list', 'collect_input', 'ai_reply', 'condition',
                                                    'set_field', 'book_appointment', 'ask_call_permission', 'wait_call_permission',
                                                    'send_template', 'start_flow', 'route', 'end')),
     config      jsonb NOT NULL DEFAULT '{}',
@@ -435,7 +435,7 @@ CREATE INDEX IF NOT EXISTS ix_flow_run_deal ON flow_run(deal_id) WHERE status = 
 CREATE TABLE IF NOT EXISTS flow_run_event (
     id          bigserial   PRIMARY KEY,
     run_id      uuid        NOT NULL REFERENCES flow_run(id) ON DELETE CASCADE,
-    event_type  text        NOT NULL,   -- STARTED, SENT, SKIPPED, REPLY, FALLBACK, TIMEOUT, ROUTED, COMPLETED, TAKEN_OVER, ERROR
+    event_type  text        NOT NULL,   -- STARTED, SENT, SKIPPED, REPLY, AI_REPLY, AI_HANDOFF, FALLBACK, TIMEOUT, ROUTED, COMPLETED, TAKEN_OVER, ERROR
     node_key    text,
     payload     jsonb       NOT NULL DEFAULT '{}',
     created_at  timestamptz NOT NULL DEFAULT now()

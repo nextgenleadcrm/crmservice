@@ -37,10 +37,10 @@ public class AnswerReader {
         String reply = node.path("reply").asText("").strip();
         return switch (node.path("action").asText()) {
             case "emergency" -> new AgentAnswer(Action.EMERGENCY, texts.emergency(language), reason, language, Outcome.EMERGENCY);
-            case "handoff" -> handoff("none".equals(reason) ? "other" : reason, language, Outcome.HANDOFF);
+            case "handoff" -> handoff("none".equals(reason) || AnswerSchema.DONE.equals(reason) ? "other" : reason, language, Outcome.HANDOFF);
             case "reply" -> reply.isEmpty() ? handoff("other", language, Outcome.UNUSABLE)
                     : new AgentAnswer(Action.REPLY, firstReply ? texts.disclosure(language) + "\n\n" + reply : reply,
-                    "none", language, Outcome.REPLIED);
+                    "none", language, Outcome.REPLIED, AnswerSchema.DONE.equals(reason));
             default -> handoff("other", language, Outcome.UNUSABLE);
         };
     }

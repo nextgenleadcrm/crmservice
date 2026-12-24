@@ -19,7 +19,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 
-/** Builds the prompt for a lead's latest message: for a rep's draft, and for the agent's own reply */
+/** Builds the prompt for a lead's latest message: for a rep's draft, for the agent's own reply, and for a flow's step */
 @Component
 public class LeadPrompts {
 
@@ -60,10 +60,18 @@ public class LeadPrompts {
     }
 
     public AiPrompt prompt(Ready ready, Lead lead, List<Turn> turns) {
+        return PromptBuilder.build(ready.businessContext(), situation(lead, turns), turns);
+    }
+
+    /** The prompt of a flow's step, with what the admin wrote for the step */
+    public AiPrompt promptForStep(Ready ready, Lead lead, String instructions, List<Turn> turns) {
+        return PromptBuilder.buildForStep(ready.businessContext(), situation(lead, turns), instructions, turns);
+    }
+
+    private Situation situation(Lead lead, List<Turn> turns) {
         Instant now = clock.instant();
         BusinessHours.Week week = hours.week();
-        return PromptBuilder.build(ready.businessContext(), new Situation(lead.branch(), week.isOpen(now), week.describeOpening(now),
-                knowledge.find(turns, lead.branchId()).texts()), turns);
+        return new Situation(lead.branch(), week.isOpen(now), week.describeOpening(now), knowledge.find(turns, lead.branchId()).texts());
     }
 
     /** The latest messages, oldest first. A lead from a phone call has no conversation, and so none. */
