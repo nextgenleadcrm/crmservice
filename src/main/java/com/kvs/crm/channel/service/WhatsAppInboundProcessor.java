@@ -194,6 +194,10 @@ public class WhatsAppInboundProcessor {
             }
         }
         notifyOwner(contact.getId(), conversation.getId());
+        // The AI agent may answer a text (plan 21, phase 4). STOP and START are not questions.
+        if ("text".equals(field(message, "type")) && content.text() != null && optChange == OptOutService.Change.NONE) {
+            events.publishEvent(new CustomerWrote(stored.getId(), messageId));
+        }
     }
 
     /** True when this coexistence number answers first on the phone app (whatsapp_config.answers_first, plan 29, §5) */

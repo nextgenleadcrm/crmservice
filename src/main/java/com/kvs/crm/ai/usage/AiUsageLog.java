@@ -15,8 +15,8 @@ import java.util.UUID;
 @Slf4j
 public class AiUsageLog {
 
-    /** Where the call came from. AUTO_REPLY (phase 4) and FLOW_STEP (phase 5) are in the table's check already. */
-    public enum Mode { TEST_KEY, PLAYGROUND, DRAFT }
+    /** Where the call came from. FLOW_STEP (phase 5) is in the table's check already. */
+    public enum Mode { TEST_KEY, PLAYGROUND, DRAFT, AUTO_REPLY }
 
     /** Who asked, and for which lead. The lead is null outside a lead. */
     public record Call(Mode mode, UUID userId, UUID dealId) {
@@ -24,6 +24,8 @@ public class AiUsageLog {
 
     /** The outcome of a call that brought no answer back */
     public static final String ERROR = "ERROR";
+    /** The outcome of an answer that was not used: a person took over, or the customer wrote again */
+    public static final String STALE = "STALE";
 
     private final JdbcTemplate jdbc;
     private final Clock clock;

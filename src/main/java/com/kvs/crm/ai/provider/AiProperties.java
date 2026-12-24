@@ -12,6 +12,9 @@ public record AiProperties(@DefaultValue("30") int timeoutSeconds,
                            @DefaultValue("10") int draftPerMinute,
                            @DefaultValue("60") int draftPerTenantPerMinute,
                            @DefaultValue("20") int contextMessages,
+                           @DefaultValue("30") int autoReplyPerMinute,
+                           @DefaultValue("4") int autoReplyAtOnce,
+                           @DefaultValue("30") int ownerRecentReplyMinutes,
                            @DefaultValue("false") boolean allowPrivateBaseUrl,
                            String anthropicBaseUrl) {
 }

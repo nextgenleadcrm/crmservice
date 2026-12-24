@@ -124,6 +124,9 @@ crm:
     draft-per-minute: 10         # Draft with AI, per user
     draft-per-tenant-per-minute: 60
     context-messages: 20         # how many of a conversation's latest messages the model sees
+    auto-reply-per-minute: 30    # the agent's own replies, per tenant
+    auto-reply-at-once: 4        # of the 8 job threads, so a slow provider can't hold up the inbound messages
+    owner-recent-reply-minutes: 30  # a person who wrote this recently is still answering: the agent stays quiet
     # An OpenAI-compatible base URL must be https and must not point inside our own network. True only in tests.
     allow-private-base-url: false
   whatsapp-api:

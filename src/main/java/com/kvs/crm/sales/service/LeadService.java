@@ -1,6 +1,7 @@
 package com.kvs.crm.sales.service;
 
 import com.kvs.crm.contact.entity.Contact;
+import com.kvs.crm.inbox.service.ConversationAgent;
 import com.kvs.crm.sales.entity.Deal;
 import com.kvs.crm.sales.entity.Pipeline;
 import com.kvs.crm.sales.entity.PipelineStage;
@@ -29,8 +30,10 @@ public class LeadService {
     private final PipelineRepository pipelines;
     private final PipelineStageRepository stages;
     private final DealRepository deals;
+    private final ConversationAgent agent;
 
-    public LeadService(PipelineRepository pipelines, PipelineStageRepository stages, DealRepository deals) {
+    public LeadService(PipelineRepository pipelines, PipelineStageRepository stages, DealRepository deals, ConversationAgent agent) {
+        this.agent = agent;
         this.pipelines = pipelines;
         this.stages = stages;
         this.deals = deals;
@@ -64,7 +67,11 @@ public class LeadService {
         deal.setEntryNumber(entryNumber);
         deal.setSource(source);
         // Flushed now: routing reads and updates this row with plain SQL in the same transaction
-        return new Opened(deals.saveAndFlush(deal), true);
+        Deal saved = deals.saveAndFlush(deal);
+        if (conversationId != null) {
+            agent.startOver(conversationId);
+        }
+        return new Opened(saved, true);
     }
 
     /**

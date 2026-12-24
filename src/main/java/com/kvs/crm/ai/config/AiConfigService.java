@@ -43,15 +43,20 @@ public class AiConfigService {
     static final String AREA = "ai";
     private static final int CONTEXT_MAX = 8000;
     private static final int TEXT_MAX = 500;
+    private static final int DEFAULT_MAX_REPLIES = 3;
     private static final List<String> EFFORTS = List.of("low", "medium", "high");
 
-    /** What an admin sends. A blank key keeps the saved one. indiaConfirmed and enabled null keep what is saved. toString shows no key. */
+    /**
+     * What an admin sends. A blank key keeps the saved one; null for the confirmation, a switch or a limit keeps what is saved.
+     * dailyTokenCap 0 is no limit. toString shows no key.
+     */
     public record SaveRequest(String provider, String baseUrl, String model, String effort, String apiKey, Boolean indiaConfirmed, Boolean enabled,
-                              String businessContext, String disclosureEn, String disclosureHi, String emergencyEn, String emergencyHi) {
+                              Boolean autoReply, Integer maxRepliesPerLead, Integer dailyTokenCap, String businessContext, String disclosureEn, String disclosureHi, String emergencyEn, String emergencyHi) {
         @Override
         public String toString() {
             return "SaveRequest[provider=" + provider + ", baseUrl=" + baseUrl + ", model=" + model + ", effort=" + effort
-                    + ", apiKey=***, indiaConfirmed=" + indiaConfirmed + ", enabled=" + enabled + "]";
+                    + ", apiKey=***, indiaConfirmed=" + indiaConfirmed + ", enabled=" + enabled
+                    + ", autoReply=" + autoReply + "]";
         }
     }
 
@@ -72,16 +77,18 @@ public class AiConfigService {
     /** The setup without the key. The four texts are null where the built-in one is used. */
     public record ConfigView(boolean configured, boolean encryptionReady, String provider, String baseUrl, String model, String effort,
                              boolean hasKey, boolean keyUsable, String indiaRoute, Instant indiaConfirmedAt, String indiaConfirmedBy, boolean enabled,
+                             boolean autoReply, int maxRepliesPerLead, Integer dailyTokenCap,
                              String businessContext, String disclosureEn, String disclosureHi, String emergencyEn, String emergencyHi,
                              AgentTexts defaultTexts, List<ProviderView> providers, Instant updatedAt, String updatedBy) {
     }
 
     /** What a model call needs */
-    public record Ready(AiConnection connection, String businessContext, AgentTexts texts, boolean indiaConfirmed, boolean enabled) {
+    public record Ready(AiConnection connection, String businessContext, AgentTexts texts, boolean indiaConfirmed, boolean enabled,
+                        int maxReplies, Integer dailyTokenCap) {
     }
 
     private record Row(AiProviderKind provider, String baseUrl, String model, String effort, String keyEnc, UUID indiaBy, Instant indiaAt,
-                       String indiaByName, boolean enabled, String context, String disclosureEn, String disclosureHi, String emergencyEn, String emergencyHi,
+                       String indiaByName, boolean enabled, boolean autoReply, int maxReplies, Integer dailyCap, String context, String disclosureEn, String disclosureHi, String emergencyEn, String emergencyHi,
                        Instant updatedAt, String updatedByName) {
     }
 
@@ -154,17 +161,32 @@ public class AiConfigService {
         }
         boolean enabled = indiaAt != null && (request.enabled() == null ? old != null && old.enabled() : request.enabled());
 
-        jdbc.update("INSERT INTO ai_config (tenant_id, provider, base_url, model, effort, api_key_enc, india_confirmed_by, india_confirmed_at, enabled, "
+        // Another step on top: the agent writes to patients by itself. It goes off with the first switch.
+        if (Boolean.TRUE.equals(request.autoReply()) && !enabled) {
+            throw indiaAt == null
+                    ? ApiException.badRequest("india_not_confirmed", "Confirm first that this provider processes the data in India.")
+                    : ApiException.badRequest("ai_off", "Switch the AI agent on first.");
+        }
+        boolean autoReply = enabled && (request.autoReply() == null ? old != null && old.autoReply() : request.autoReply());
+        int maxReplies = request.maxRepliesPerLead() != null ? request.maxRepliesPerLead() : old == null ? DEFAULT_MAX_REPLIES : old.maxReplies();
+        Integer dailyCap = request.dailyTokenCap() == null ? (old == null ? null : old.dailyCap())
+                : request.dailyTokenCap() == 0 ? null : request.dailyTokenCap();
+        if (maxReplies < 1 || maxReplies > 10 || (dailyCap != null && dailyCap < 0)) {
+            throw ApiException.badRequest("bad_cap", "The agent can send 1 to 10 replies per lead, and the daily limit can't be below 0.");
+        }
+
+        jdbc.update("INSERT INTO ai_config (tenant_id, provider, base_url, model, effort, api_key_enc, india_confirmed_by, india_confirmed_at, enabled, auto_reply, max_replies_per_lead, daily_token_cap, "
                         + "business_context, disclosure_text_en, disclosure_text_hi, emergency_text_en, emergency_text_hi, updated_by, updated_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                         + "ON CONFLICT (tenant_id) DO UPDATE SET provider = EXCLUDED.provider, base_url = EXCLUDED.base_url, model = EXCLUDED.model, "
                         + "effort = EXCLUDED.effort, api_key_enc = EXCLUDED.api_key_enc, india_confirmed_by = EXCLUDED.india_confirmed_by, "
-                        + "india_confirmed_at = EXCLUDED.india_confirmed_at, enabled = EXCLUDED.enabled, business_context = EXCLUDED.business_context, "
+                        + "india_confirmed_at = EXCLUDED.india_confirmed_at, enabled = EXCLUDED.enabled, auto_reply = EXCLUDED.auto_reply, "
+                        + "max_replies_per_lead = EXCLUDED.max_replies_per_lead, daily_token_cap = EXCLUDED.daily_token_cap, business_context = EXCLUDED.business_context, "
                         + "disclosure_text_en = EXCLUDED.disclosure_text_en, disclosure_text_hi = EXCLUDED.disclosure_text_hi, "
                         + "emergency_text_en = EXCLUDED.emergency_text_en, emergency_text_hi = EXCLUDED.emergency_text_hi, "
                         + "updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at",
                 tenant(), route.provider().name(), route.baseUrl(), route.model(), effort, keyEnc, indiaBy,
-                indiaAt == null ? null : Timestamp.from(indiaAt), enabled, context, disclosureEn, disclosureHi, emergencyEn, emergencyHi,
+                indiaAt == null ? null : Timestamp.from(indiaAt), enabled, autoReply, maxReplies, dailyCap, context, disclosureEn, disclosureHi, emergencyEn, emergencyHi,
                 caller.id(), Timestamp.from(clock.instant()));
 
         List<String> changed = new ArrayList<>();
@@ -177,6 +199,11 @@ public class AiConfigService {
         note(changed, "disclosure_hi", old == null ? null : old.disclosureHi(), disclosureHi);
         note(changed, "emergency_en", old == null ? null : old.emergencyEn(), emergencyEn);
         note(changed, "emergency_hi", old == null ? null : old.emergencyHi(), emergencyHi);
+        note(changed, "max_replies", old == null ? DEFAULT_MAX_REPLIES : old.maxReplies(), maxReplies);
+        note(changed, "daily_token_cap", old == null ? null : old.dailyCap(), dailyCap);
+        if ((old != null && old.autoReply()) != autoReply) {
+            changed.add(autoReply ? "auto_reply_on" : "auto_reply_off");
+        }
         if (key != null) {
             changed.add("api_key");
         }
@@ -227,7 +254,8 @@ public class AiConfigService {
     public Ready requireReady() {
         Row row = row().orElseThrow(() -> ApiException.conflict("ai_not_configured", "An admin has to set up the AI agent first."));
         return new Ready(new AiConnection(row.provider(), row.baseUrl(), row.model(), row.effort(), decrypt(row)), row.context(),
-                AgentTexts.orDefaults(row.disclosureEn(), row.disclosureHi(), row.emergencyEn(), row.emergencyHi()), row.indiaAt() != null, row.enabled());
+                AgentTexts.orDefaults(row.disclosureEn(), row.disclosureHi(), row.emergencyEn(), row.emergencyHi()), row.indiaAt() != null, row.enabled(),
+                row.maxReplies(), row.dailyCap());
     }
 
     /** As requireReady, for a call that shows the provider a patient's words: it must be switched on and confirmed for India */
@@ -245,6 +273,20 @@ public class AiConfigService {
     /** Whether requireLive would let a call through */
     public boolean isLive() {
         return row().filter(r -> r.enabled() && r.indiaAt() != null && usable(r)).isPresent();
+    }
+
+    /** The setup for the agent's own replies, or empty while they are off or the key can't be read */
+    public Optional<Ready> readyToAutoReply() {
+        return isAutoReplyOn(row().orElse(null)) ? Optional.of(requireReady()) : Optional.empty();
+    }
+
+    /** Whether the agent answers waiting leads by itself */
+    public boolean autoReplyOn() {
+        return isAutoReplyOn(row().orElse(null));
+    }
+
+    private boolean isAutoReplyOn(Row row) {
+        return row != null && row.enabled() && row.autoReply() && row.indiaAt() != null && usable(row);
     }
 
     private Route route(String providerId, String baseUrl, String modelId) {
@@ -288,7 +330,8 @@ public class AiConfigService {
                         + "LEFT JOIN common.users u ON u.id = c.updated_by AND u.tenant_id = c.tenant_id WHERE c.tenant_id = ?",
                 (rs, n) -> new Row(AiProviderKind.valueOf(rs.getString("provider")), rs.getString("base_url"), rs.getString("model"),
                         rs.getString("effort"), rs.getString("api_key_enc"), rs.getObject("india_confirmed_by", UUID.class),
-                        instant(rs.getTimestamp("india_confirmed_at")), rs.getString("india_by_name"), rs.getBoolean("enabled"), rs.getString("business_context"),
+                        instant(rs.getTimestamp("india_confirmed_at")), rs.getString("india_by_name"), rs.getBoolean("enabled"),
+                        rs.getBoolean("auto_reply"), rs.getInt("max_replies_per_lead"), rs.getObject("daily_token_cap", Integer.class), rs.getString("business_context"),
                         rs.getString("disclosure_text_en"), rs.getString("disclosure_text_hi"), rs.getString("emergency_text_en"),
                         rs.getString("emergency_text_hi"), instant(rs.getTimestamp("updated_at")), rs.getString("updated_by_name")),
                 tenant()).stream().findFirst();
@@ -299,10 +342,11 @@ public class AiConfigService {
                 .map(p -> new ProviderView(p.name(), p.defaultModel())).toList();
         if (row == null) {
             return new ConfigView(false, cipher.ready(), null, null, null, null, false, false, null, null, null, false,
-                    null, null, null, null, null, AgentTexts.DEFAULTS, providers, null, null);
+                    false, DEFAULT_MAX_REPLIES, null, null, null, null, null, null, AgentTexts.DEFAULTS, providers, null, null);
         }
         return new ConfigView(true, cipher.ready(), row.provider().name(), row.baseUrl(), row.model(), row.effort(), true, usable(row),
-                row.provider().indiaRoute(row.baseUrl(), row.model()).name(), row.indiaAt(), row.indiaByName(), row.enabled(), row.context(),
+                row.provider().indiaRoute(row.baseUrl(), row.model()).name(), row.indiaAt(), row.indiaByName(), row.enabled(),
+                row.autoReply(), row.maxReplies(), row.dailyCap(), row.context(),
                 row.disclosureEn(), row.disclosureHi(), row.emergencyEn(), row.emergencyHi(), AgentTexts.DEFAULTS, providers,
                 row.updatedAt(), row.updatedByName());
     }

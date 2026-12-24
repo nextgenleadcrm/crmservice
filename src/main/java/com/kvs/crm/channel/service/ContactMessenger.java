@@ -116,6 +116,17 @@ public class ContactMessenger {
                 body, at, at, conversationId);
     }
 
+    /** Stores a text the AI agent sent on its own (plan 21, phase 4): a bot message, marked, so the lead view can say who wrote it */
+    public void recordAgentMessage(UUID conversationId, String body, String metaMessageId, Instant now) {
+        recordBotMessage(conversationId, "text", body, metaMessageId, now);
+        jdbc.update("UPDATE messages SET ai_generated = true WHERE message_id = ?", metaMessageId);
+    }
+
+    /** Shows the customer "typing…" and marks their message read. Meta hides it after 25 seconds, or when a message is sent. */
+    public void showTyping(UUID conversationId, String customerMessageId) {
+        whatsapp.showTyping(sendingNumber.forConversation(conversationId), customerMessageId);
+    }
+
     /** Sends an approved template (for example a missed-call message) to the contact, in English */
     public String sendTemplate(UUID contactId, String name, List<String> params) {
         return sendTemplate(contactId, name, "en", params);

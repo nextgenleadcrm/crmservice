@@ -1075,3 +1075,15 @@ CREATE TABLE IF NOT EXISTS ai_knowledge_chunk (
 );
 CREATE INDEX IF NOT EXISTS ix_ai_knowledge_chunk_doc ON ai_knowledge_chunk (doc_id);
 CREATE INDEX IF NOT EXISTS ix_ai_knowledge_chunk_fts ON ai_knowledge_chunk USING gin (fts);
+
+-- AI agents, phase 4 (docs/plans/21-ai-agents.md): the agent answers a waiting lead
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS ai_paused boolean NOT NULL DEFAULT false;            -- the agent writes nothing here
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS ai_paused_reason text;                               -- HANDOFF: the agent gave it to a person; MANAGER: a manager paused it
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS ai_handoff_reason text;                              -- a code, never a patient's words; the web app has the sentence
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS ai_reply_count int NOT NULL DEFAULT 0;               -- the agent's replies since a new lead or a person's message
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS ai_answered_message_id uuid;                         -- the last message it answered: a repeated job never answers twice
+ALTER TABLE conversations DROP CONSTRAINT IF EXISTS conversations_ai_paused_reason_check;
+ALTER TABLE conversations ADD CONSTRAINT conversations_ai_paused_reason_check CHECK (ai_paused_reason IN ('HANDOFF', 'MANAGER'));
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS ai_generated boolean NOT NULL DEFAULT false;              -- the agent sent it on its own
+ALTER TABLE alert DROP CONSTRAINT IF EXISTS alert_type_check;
+ALTER TABLE alert ADD CONSTRAINT alert_type_check CHECK (type IN ('QUEUE_WAIT', 'ESCALATION', 'INTEGRATION_ERROR', 'AI_EMERGENCY', 'AI_LIMIT'));

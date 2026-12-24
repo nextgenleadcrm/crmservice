@@ -44,7 +44,7 @@ public class ThreadController {
                 // media_state: the customer's file (plan 31), read at /{id}/messages/{messageId}/media when READY. A file with
                 // no row yet is waiting for the sweep, or is from before plan 31 and gone from Meta.
                 "SELECT m.id, m.sender_type, m.sender_id, m.content_type, m.content_text, "
-                        + "COALESCE(f.content_type, m.media_type) AS media_type, m.status, m.created_at, "
+                        + "COALESCE(f.content_type, m.media_type) AS media_type, m.status, m.created_at, m.ai_generated, "
                         + "CASE WHEN m.media_url LIKE 'flow-media:%' THEN substr(m.media_url, 12) END AS flow_media_id, "
                         + "CASE WHEN m.sender_type = 'customer' AND m.media_url LIKE 'meta-media:%' THEN "
                         + "COALESCE(f.state, CASE WHEN m.created_at < ? THEN 'EXPIRED' ELSE 'PENDING' END) END AS media_state, "

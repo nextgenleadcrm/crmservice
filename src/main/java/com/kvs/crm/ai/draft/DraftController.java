@@ -33,11 +33,11 @@ public class DraftController {
         return drafts.draft(currentUser.require(principal), id);
     }
 
-    /** Whether the web app shows the Draft button. Every role: a rep can't read the setup. */
+    /** Whether the web app shows the Draft button, and whether the agent answers waiting leads. Every role: a rep can't read the setup. */
     @GetMapping("/api/v1/ai/status")
     @ResponseBody
     public Map<String, Boolean> status(Principal principal) {
         currentUser.require(principal);
-        return Map.of("drafts", config.isLive());
+        return Map.of("drafts", config.isLive(), "autoReply", config.autoReplyOn());
     }
 }

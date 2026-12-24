@@ -42,14 +42,17 @@ public class CoexistenceEvents {
     private final JdbcTemplate jdbc;
     private final Clock clock;
     private final com.kvs.crm.sales.service.LeadService leads;
+    private final com.kvs.crm.inbox.service.ConversationAgent agent;
     private final com.kvs.crm.routing.service.RoutingEngine routing;
     private final com.kvs.crm.automation.service.FlowEngine flows;
 
     public CoexistenceEvents(JdbcTemplate jdbc, Clock clock, com.kvs.crm.sales.service.LeadService leads,
-                             com.kvs.crm.routing.service.RoutingEngine routing, com.kvs.crm.automation.service.FlowEngine flows) {
+                             com.kvs.crm.routing.service.RoutingEngine routing, com.kvs.crm.automation.service.FlowEngine flows,
+                             com.kvs.crm.inbox.service.ConversationAgent agent) {
         this.jdbc = jdbc;
         this.clock = clock;
         this.leads = leads;
+        this.agent = agent;
         this.routing = routing;
         this.flows = flows;
     }
@@ -217,6 +220,7 @@ public class CoexistenceEvents {
         // has taken over ends, so the customer is not asked the flow's next question after a person answered
         leads.recordFirstResponse(conversation.get(0), sentAt).ifPresent(routing::stopSla);
         flows.takeOverFromPhone(conversation.get(0), sentAt);
+        agent.startOver(conversation.get(0));
         return true;
     }
 

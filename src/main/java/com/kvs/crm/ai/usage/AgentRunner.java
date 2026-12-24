@@ -13,6 +13,9 @@ import com.kvs.crm.web.ApiException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
+import java.util.Optional;
+import java.util.function.Predicate;
+
 /** One question to the agent: the model call, our checks of its answer, and the usage row, which is written on a failure too. */
 @Service
 public class AgentRunner {
@@ -33,6 +36,11 @@ public class AgentRunner {
      * @param withDisclosure the reply starts with the line that says it is automated
      */
     public AgentAnswer ask(Call call, Ready ready, AiPrompt prompt, boolean withDisclosure) {
+        return ask(call, ready, prompt, withDisclosure, answer -> false).orElseThrow();
+    }
+
+    /** As above, for an answer that can come too late: tooLate is asked once the model has answered. Empty when it did. */
+    public Optional<AgentAnswer> ask(Call call, Ready ready, AiPrompt prompt, boolean withDisclosure, Predicate<AgentAnswer> tooLate) {
         long start = System.nanoTime();
         AiRawAnswer raw;
         try {
@@ -44,8 +52,9 @@ public class AgentRunner {
         }
         long took = millisSince(start);
         AgentAnswer answer = reader.read(raw, ready.texts(), withDisclosure);
-        usage.write(call, ready.connection(), answer.outcome().name(), raw.usage(), took);
-        return answer;
+        boolean late = tooLate.test(answer);
+        usage.write(call, ready.connection(), late ? AiUsageLog.STALE : answer.outcome().name(), raw.usage(), took);
+        return late ? Optional.empty() : Optional.of(answer);
     }
 
     private static long millisSince(long start) {

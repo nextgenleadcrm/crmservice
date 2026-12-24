@@ -64,7 +64,7 @@ class AiProviderHttpTest {
         });
         server.start();
         base = "http://127.0.0.1:" + server.getAddress().getPort();
-        AiProperties props = new AiProperties(1, 20, 10, 60, 20, true, base);
+        AiProperties props = new AiProperties(1, 20, 10, 60, 20, 30, 4, 30, true, base);
         claude = new ClaudeProvider(props);
         openAi = new OpenAiProvider(props, json, new BaseUrlGuard(props));
     }
