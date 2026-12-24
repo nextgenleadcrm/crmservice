@@ -51,7 +51,7 @@ public class AgentRunner {
             throw new ApiException(HttpStatus.BAD_GATEWAY, e.code().id(), e.code().text());
         }
         long took = millisSince(start);
-        AgentAnswer answer = reader.read(raw, ready.texts(), withDisclosure);
+        AgentAnswer answer = reader.read(raw, ready.texts(), withDisclosure, prompt.language());
         boolean late = tooLate.test(answer);
         usage.write(call, ready.connection(), late ? AiUsageLog.STALE : answer.outcome().name(), raw.usage(), took);
         return late ? Optional.empty() : Optional.of(answer);

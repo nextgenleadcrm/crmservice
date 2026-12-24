@@ -27,4 +27,14 @@ class SearchWordsTest {
         assertThat(words("मिलने का समय क्या है?")).contains("visiting:*", "timing:*", "समय:*").doesNotContain("का", "है");
         assertThat(words("Hospital kahan hai")).contains("address:*");
     }
+
+    @Test
+    void aNepaliWordIsFoundWithoutItsEnding() {
+        assertThat(words("डाक्टरको शुल्क कति हो?")).contains("doctor:*", "fee:*").doesNotContain("डाक्टरको:*", "कति:*");
+        assertThat(words("अस्पतालको ठेगाना कहाँ छ?")).contains("address:*").doesNotContain("अस्पताल:*");
+        assertThat(words("अस्पताल कहिले खुल्छ?")).contains("timing:*", "open:*");
+        // Short words that only look like they have one
+        assertThat(words("बीमा")).contains("insurance:*");
+        assertThat(words("दमा")).containsExactly("दमा:*");
+    }
 }

@@ -11,7 +11,7 @@ public final class AnswerSchema {
     public static final String DONE = "done";
     public static final List<String> REASONS =
             List.of("none", DONE, "asked_for_human", "medical", "complaint", "not_in_knowledge", "booking", "other");
-    public static final List<String> LANGUAGES = List.of("en", "hi", "other");
+    public static final List<String> LANGUAGES = List.of("en", "hi", "ne", "other");
 
     /** A JSON schema both Claude's and OpenAI's strict modes accept: every field required, nothing extra */
     static final Map<String, Object> SCHEMA = Map.of(

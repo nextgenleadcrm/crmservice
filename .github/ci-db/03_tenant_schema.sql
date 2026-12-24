@@ -40,7 +40,8 @@ CREATE TABLE rep_profile (
                         CHECK (status IN ('ONLINE','BREAK','OFFLINE','LEAVE')),
     status_changed_at   timestamptz  NOT NULL DEFAULT now(),
     last_seen_at        timestamptz,
-    last_assigned_at    timestamptz
+    last_assigned_at    timestamptz,
+    available_until     timestamptz                                     -- set in the mobile app: stays ONLINE with the app closed until then (plan 32, 5.2)
 );
 
 CREATE TABLE rep_shift (
@@ -1028,7 +1029,9 @@ CREATE TABLE IF NOT EXISTS ai_config (
     max_replies_per_lead int          NOT NULL DEFAULT 3 CONSTRAINT ai_config_max_replies_check CHECK (max_replies_per_lead BETWEEN 1 AND 10),
     daily_token_cap      int          CONSTRAINT ai_config_token_cap_check CHECK (daily_token_cap IS NULL OR daily_token_cap > 0),
     updated_by           uuid         NOT NULL,
-    updated_at           timestamptz  NOT NULL DEFAULT now()
+    updated_at           timestamptz  NOT NULL DEFAULT now(),
+    -- the fixed texts by language: {"ne": {"disclosure": "...", "emergency": "...", "handover": "..."}}, codes of WindowMessages.LANGUAGES; "en" and "hi" hold only handover
+    more_texts           jsonb        NOT NULL DEFAULT '{}'::jsonb CONSTRAINT ai_config_more_texts_check CHECK (jsonb_typeof(more_texts) = 'object')
 );
 
 -- One row per model call: counts only, never a message, a name or a phone number

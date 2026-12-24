@@ -5,6 +5,7 @@ import com.kvs.crm.ai.config.AiConfigService.Ready;
 import com.kvs.crm.ai.config.AiRateLimiter;
 import com.kvs.crm.ai.knowledge.KnowledgeSearch;
 import com.kvs.crm.ai.prompt.AgentAnswer;
+import com.kvs.crm.ai.prompt.AgentAnswer.Action;
 import com.kvs.crm.ai.prompt.PromptBuilder;
 import com.kvs.crm.ai.prompt.PromptBuilder.Situation;
 import com.kvs.crm.ai.provider.AiPrompt.Role;
@@ -15,6 +16,7 @@ import com.kvs.crm.ai.usage.AiUsageLog.Call;
 import com.kvs.crm.ai.usage.AiUsageLog.Mode;
 import com.kvs.crm.auth.service.LeadAccess;
 import com.kvs.crm.auth.service.UserDirectory.UserRef;
+import com.kvs.crm.booking.service.WindowMessages;
 import com.kvs.crm.routing.service.BusinessHours;
 import com.kvs.crm.web.ApiException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -43,7 +45,8 @@ public class PlaygroundService {
         }
     }
 
-    public record ChatRequest(List<ChatMessage> messages, UUID branchId) {
+    /** {@code branchId} and {@code language}: what the customer chose; null when they have not */
+    public record ChatRequest(List<ChatMessage> messages, UUID branchId, String language) {
     }
 
     /** {@code knowledge}: the titles of the documents the agent was given */
@@ -82,17 +85,23 @@ public class PlaygroundService {
         access.requireManager(caller);
         List<Turn> turns = turns(request.messages());
         String branch = request.branchId() == null ? null : branchName(request.branchId());
+        String language = request.language() == null || request.language().isBlank() ? null : request.language();
+        if (language != null && !WindowMessages.LANGUAGES.contains(language)) {
+            throw ApiException.badRequest("unknown_language", "Choose one of the languages.");
+        }
         Ready ready = config.requireReady();
         limiter.check("playground:" + caller.id(), props.playgroundPerMinute());
 
         Instant now = clock.instant();
         BusinessHours.Week week = hours.week();
         KnowledgeSearch.Found found = knowledge.find(turns, request.branchId());
-        Situation situation = new Situation(branch, week.isOpen(now), week.describeOpening(now), found.texts());
+        Situation situation = new Situation(language, branch, week.isOpen(now), week.describeOpening(now), found.texts());
         boolean firstReply = turns.stream().noneMatch(t -> t.role() == Role.AGENT);
         AgentAnswer answer = agent.ask(new Call(Mode.PLAYGROUND, caller.id(), null), ready,
                 PromptBuilder.build(ready.businessContext(), situation, turns), firstReply);
-        return new ChatAnswer(answer.action().name(), answer.reply(), answer.reason(), answer.language(), answer.outcome().name(),
+        // As in an automatic reply: the customer is told that a person will answer
+        String reply = answer.action() == Action.HANDOFF ? ready.texts().handover(language != null ? language : answer.language()) : answer.reply();
+        return new ChatAnswer(answer.action().name(), reply, answer.reason(), answer.language(), answer.outcome().name(),
                 found.titles());
     }
 

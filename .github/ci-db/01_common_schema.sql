@@ -50,6 +50,31 @@ CREATE TABLE common.password_recovery (
 );
 CREATE INDEX ix_password_recovery_user ON common.password_recovery(user_id, created_at);
 
+-- ===== the mobile app's sessions (docs/plans/32-mobile-app.md, 5.1) =====
+-- In common because a refresh is read before the tenant is known, and a push token must be unique across tenants.
+CREATE TABLE common.mobile_session (
+    id                  uuid         PRIMARY KEY DEFAULT gen_random_uuid(),   -- the "sid" claim of its access tokens
+    user_id             uuid         NOT NULL REFERENCES common.users(id) ON DELETE CASCADE,
+    tenant_id           varchar(100) NOT NULL,
+    refresh_hash        text         NOT NULL,                 -- SHA-256 of the refresh token in use; the token itself is never stored
+    previous_hash       text,                                  -- the token before it, still accepted for a minute after rotated_at
+    rotated_at          timestamptz,
+    token_version       int          NOT NULL,                 -- common.users.token_version when issued: a reset or deactivation ends the session
+    platform            text         NOT NULL CONSTRAINT mobile_session_platform_check CHECK (platform IN ('ANDROID', 'IOS')),
+    device_name         text,
+    app_version         text,
+    push_token          text,                                  -- Expo push token; one phone belongs to one session, across all tenants
+    push_token_at       timestamptz,
+    created_at          timestamptz  NOT NULL DEFAULT now(),
+    last_used_at        timestamptz  NOT NULL DEFAULT now(),
+    expires_at          timestamptz  NOT NULL,                 -- moves on with each refresh
+    revoked_at          timestamptz
+);
+CREATE UNIQUE INDEX ux_mobile_session_refresh ON common.mobile_session(refresh_hash);
+CREATE INDEX ix_mobile_session_previous ON common.mobile_session(previous_hash) WHERE previous_hash IS NOT NULL;
+CREATE UNIQUE INDEX ux_mobile_session_push ON common.mobile_session(push_token) WHERE push_token IS NOT NULL;
+CREATE INDEX ix_mobile_session_user ON common.mobile_session(tenant_id, user_id);
+
 -- ===== channel: which tenant a number belongs to (webhooks carry no token) =====
 CREATE TABLE common.channel_number (
     provider     text         NOT NULL CHECK (provider IN ('WHATSAPP','EXOTEL')),

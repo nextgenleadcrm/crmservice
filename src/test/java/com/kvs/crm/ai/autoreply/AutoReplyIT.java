@@ -6,6 +6,7 @@ import com.kvs.core.tenancy.TenantContext;
 import com.kvs.crm.ai.config.AiRateLimiter;
 import com.kvs.crm.ai.provider.AiCallException;
 import com.kvs.crm.ai.provider.AiGateway;
+import com.kvs.crm.ai.provider.AiPrompt;
 import com.kvs.crm.ai.provider.AiRawAnswer;
 import com.kvs.crm.ai.provider.AiRawAnswer.Stop;
 import com.kvs.crm.ai.provider.AiRawAnswer.Usage;
@@ -71,6 +72,7 @@ class AutoReplyIT {
 
     static final String PNID = "1234567890";
     static final String DISCLOSURE = "automated assistant";
+    static final String HANDOVER = "Thank you for your message. Our team will reply to you here as soon as possible.";
 
     @Autowired TestRestTemplate rest;
     @Autowired AuthService auth;
@@ -236,6 +238,17 @@ class AutoReplyIT {
     }
 
     @Test
+    void theReplyIsInTheLanguageTheCustomerChoseNotTheOneTheyWriteIn() {
+        jdbc.update("UPDATE acmedata.contacts SET language = 'ne' WHERE id = ?", contact);
+        run(says("customer", "Timings?", 0));
+        ArgumentCaptor<AiPrompt> prompt = ArgumentCaptor.forClass(AiPrompt.class);
+        verify(gateway).generate(any(), prompt.capture());
+        assertThat(prompt.getValue().dynamicSystem()).contains("Write the reply in Nepali");
+        // The fixed line as well, though the model says the message is in English
+        assertThat(texts()).singleElement().asString().contains("स्वचालित सहायक").doesNotContain(DISCLOSURE);
+    }
+
+    @Test
     void aFailedSendIsNeverTriedAgain() {
         UUID message = says("customer", "Timings?", 0);
         doThrow(new IllegalStateException("Meta is down")).when(whatsapp).sendText(any(), any(), any());
@@ -354,13 +367,12 @@ class AutoReplyIT {
         jdbc.update("UPDATE acmedata.messages SET content_type = 'image'");
         quiet.run();
         jdbc.update("UPDATE acmedata.messages SET content_type = 'text'");
-        // switched off, or without the India confirmation
+        // switched off
         save("autoReply", false);
         quiet.run();
-        save("autoReply", true);
-        save("indiaConfirmed", false);
+        save("enabled", false);
         quiet.run();
-        save("indiaConfirmed", true, "enabled", true, "autoReply", true);
+        save("indiaConfirmed", false, "enabled", true, "autoReply", true); // the confirmation is optional
         run(message);
         assertThat(texts()).hasSize(1); // and none of the above was why
     }
@@ -393,10 +405,13 @@ class AutoReplyIT {
     // ----- to a person -----
 
     @Test
-    void aHandoffSendsNothingAndPausesUntilAPersonWrites() {
+    void aHandoffTellsTheCustomerOnceAndPausesUntilAPersonWrites() {
         modelSays("handoff", "Take two", "medical");
-        run(says("customer", "Which medicine?", 0));
-        assertThat(texts()).isEmpty();
+        UUID message = says("customer", "Which medicine?", 0);
+        run(message);
+        run(message);
+        assertThat(texts()).containsExactly(HANDOVER); // the fixed text, never the model's words
+        assertThat(jdbc.queryForObject("SELECT first_response_at IS NULL FROM acmedata.deals WHERE id = ?", Boolean.class, deal)).isTrue();
         assertThat(state()).containsEntry("ai_paused", true).containsEntry("ai_paused_reason", "HANDOFF").containsEntry("ai_handoff_reason", "medical");
         assertThat(jdbc.queryForObject("SELECT queued_at IS NOT NULL FROM acmedata.lead_routing WHERE deal_id = ?", Boolean.class, deal)).isTrue();
         run(says("customer", "Hello?", 5));
@@ -405,6 +420,34 @@ class AutoReplyIT {
         send("A doctor will call you");
         assertThat(state()).containsEntry("ai_paused", false).containsEntry("ai_paused_reason", null).containsEntry("ai_handoff_reason", null)
                 .containsEntry("ai_reply_count", 0);
+    }
+
+    @Test
+    void theHandoverTextIsInTheLanguageOfTheConversation() {
+        // Not chosen: what the model names
+        when(gateway.generate(any(), any())).thenReturn(new AiRawAnswer(Stop.DONE,
+                "{\"action\":\"reply\",\"reply\":\"हाँ\",\"reason\":\"none\",\"language\":\"hi\"}", new Usage(1, 1, 0, 0)));
+        save("maxRepliesPerLead", 1);
+        run(says("customer", "समय क्या है?", 0));
+        // The limit asks no model: the language of the agent's own earlier reply
+        run(says("customer", "ok", 5));
+        assertThat(texts().get(1)).startsWith("आपके संदेश के लिए धन्यवाद");
+        verify(gateway, times(1)).generate(any(), any());
+
+        // Chosen: that one, though the model says English
+        jdbc.update("UPDATE acmedata.contacts SET language = 'ne' WHERE id = ?", contact);
+        call("manager@test", HttpMethod.POST, "/leads/" + deal + "/ai/resume", null);
+        modelSays("handoff", "", "medical");
+        run(says("customer", "Which medicine?", 10));
+        assertThat(texts().get(2)).startsWith("तपाईंको सन्देशका लागि धन्यवाद");
+    }
+
+    @Test
+    void aHandoverTextThatCannotBeSentStillLeavesTheLeadToAPerson() {
+        doThrow(new IllegalStateException("Meta is down")).when(whatsapp).sendText(any(), any(), any());
+        modelSays("handoff", "", "medical");
+        run(says("customer", "Which medicine?", 0));
+        assertThat(state()).containsEntry("ai_paused_reason", "HANDOFF").containsEntry("ai_handoff_reason", "medical");
     }
 
     private void send(String text) {
@@ -435,7 +478,7 @@ class AutoReplyIT {
         save("maxRepliesPerLead", 1);
         run(says("customer", "Timings?", 0));
         run(says("customer", "Fees?", 5));
-        assertThat(texts()).hasSize(1);
+        assertThat(texts()).hasSize(2).last().isEqualTo(HANDOVER);
         verify(gateway, times(1)).generate(any(), any()); // the second message costs nothing
         assertThat(state()).containsEntry("ai_paused_reason", "HANDOFF").containsEntry("ai_handoff_reason", "reply_limit");
     }
@@ -527,7 +570,6 @@ class AutoReplyIT {
         assertThat(save("dailyTokenCap", 0).getBody()).containsEntry("dailyTokenCap", null).containsEntry("maxRepliesPerLead", 3);
         assertThat(save("enabled", false).getBody()).containsEntry("autoReply", false);
         assertThat(save("autoReply", true).getBody()).containsEntry("error", "ai_off");
-        assertThat(save("indiaConfirmed", false, "autoReply", true).getBody()).containsEntry("error", "india_not_confirmed");
         assertThat(call("rep1@test", HttpMethod.GET, "/ai/status", null).getBody()).containsEntry("autoReply", false);
     }
 

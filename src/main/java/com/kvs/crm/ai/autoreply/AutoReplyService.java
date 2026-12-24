@@ -8,6 +8,7 @@ import com.kvs.crm.ai.draft.LeadPrompts;
 import com.kvs.crm.ai.draft.LeadPrompts.Lead;
 import com.kvs.crm.ai.prompt.AgentAnswer;
 import com.kvs.crm.ai.prompt.AgentAnswer.Action;
+import com.kvs.crm.ai.prompt.AgentTexts;
 import com.kvs.crm.ai.usage.AgentRunner;
 import com.kvs.crm.ai.usage.AiUsageLog.Call;
 import com.kvs.crm.ai.usage.AiUsageLog.Mode;
@@ -29,7 +30,7 @@ import java.util.UUID;
 
 /**
  * The agent's own reply to a customer whose lead waits for a person (plan 21, phase 4). It stops without a word at the first
- * check that fails: the lead then waits for a person, as it would without the agent. Everything is checked again after the
+ * check that fails, and a customer it gives to a person gets the handover text once: the lead then waits for a person, as it would without the agent. Everything is checked again after the
  * model has answered, because a rep may have taken the lead meanwhile.
  */
 @Slf4j
@@ -78,7 +79,7 @@ public class AutoReplyService {
             return;
         }
         if (waiting.replies() >= ready.maxReplies()) {
-            handOff(waiting, REPLY_LIMIT);
+            handOff(waiting, REPLY_LIMIT, ready.texts(), null);
             return;
         }
         AgentAnswer answer = ask(ready, waiting).orElse(null);
@@ -91,7 +92,7 @@ public class AutoReplyService {
                     send(waiting, answer.reply());
                 }
             }
-            case HANDOFF -> handOff(waiting, answer.reason());
+            case HANDOFF -> handOff(waiting, answer.reason(), ready.texts(), answer.language());
             case EMERGENCY -> emergency(waiting, answer.reply());
         }
     }
@@ -119,10 +120,25 @@ public class AutoReplyService {
         return now == null || !Objects.equals(now.owner(), before.owner()) || (now.overtaken() && answer.action() != Action.EMERGENCY);
     }
 
-    private void handOff(Waiting waiting, String reason) {
+    /** The pause first: it lets only one job send the text, and a failed send leaves the lead with a person all the same */
+    private void handOff(Waiting waiting, String reason, AgentTexts texts, String fromModel) {
+        String text = texts.handover(language(waiting, texts, fromModel));
         if (conversations.handOff(waiting.conversationId(), waiting.owner(), reason)) {
-            publish(waiting);
+            send(waiting, text);
         }
+    }
+
+    /** The language the customer chose, else the one the model named, else the one the agent last wrote in. Null: not known. */
+    private String language(Waiting waiting, AgentTexts texts, String fromModel) {
+        String chosen = prompts.lead(waiting.dealId()).language();
+        if (chosen != null) {
+            return chosen;
+        }
+        if (fromModel != null && !fromModel.equals("other")) {
+            return fromModel;
+        }
+        return jdbc.queryForList("SELECT content_text FROM messages WHERE conversation_id = ? AND ai_generated ORDER BY created_at DESC LIMIT 20",
+                String.class, waiting.conversationId()).stream().map(texts::languageOf).filter(Objects::nonNull).findFirst().orElse(null);
     }
 
     /** The people first, then the text: a failed send must not lose the alert */

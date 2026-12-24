@@ -164,23 +164,35 @@ class DraftIT {
     }
 
     @Test
-    void nothingReachesTheProviderBeforeTheSwitchAndTheConfirmation() {
+    void nothingReachesTheProviderBeforeTheSwitch() {
         says("customer", "Hi", 5);
         assertError(draft("rep1@test"), 409, "ai_not_configured");
-        assertError(save("enabled", true), 400, "india_not_confirmed");
         save();
-        assertError(draft("rep1@test"), 409, "india_not_confirmed");
-        save("indiaConfirmed", true);
         assertError(draft("rep1@test"), 409, "ai_off");
         assertThat(call("rep1@test", HttpMethod.GET, "/ai/status", null).getBody()).containsEntry("drafts", false);
 
         switchOn();
         assertThat(call("rep1@test", HttpMethod.GET, "/ai/status", null).getBody()).containsEntry("drafts", true);
-        // Another field keeps it on; another model takes the confirmation back, and with it the switch
+        // Another field keeps it on; another model is off until it is switched on
         assertThat(save("businessContext", "Open daily").getBody()).containsEntry("enabled", true);
         assertThat(save("model", "global.anthropic.claude-haiku-5-5").getBody()).containsEntry("enabled", false);
-        assertError(draft("rep1@test"), 409, "india_not_confirmed");
+        assertError(draft("rep1@test"), 409, "ai_off");
         verify(gateway, never()).generate(any(), any());
+    }
+
+    @Test
+    void theIndiaConfirmationIsOptional() {
+        says("customer", "Hi", 5);
+        // A route that can't be confirmed can still be switched on
+        assertThat(save("provider", "GEMINI", "model", "", "enabled", true, "autoReply", true).getBody())
+                .containsEntry("indiaRoute", "NOT_AVAILABLE").containsEntry("indiaConfirmedAt", null)
+                .containsEntry("enabled", true).containsEntry("autoReply", true);
+        assertThat(call("rep1@test", HttpMethod.GET, "/ai/status", null).getBody()).containsEntry("drafts", true).containsEntry("autoReply", true);
+        modelSays("reply", "We are open 10 to 7.", "none");
+        assertThat(draft("rep1@test").getBody()).containsEntry("draft", "We are open 10 to 7.");
+        // Giving it and taking it back changes no switch
+        switchOn();
+        assertThat(save("indiaConfirmed", false).getBody()).containsEntry("indiaConfirmedAt", null).containsEntry("enabled", true);
     }
 
     @Test

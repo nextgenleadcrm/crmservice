@@ -118,7 +118,7 @@ public class WindowMessages {
     }
 
     /** The tenant's languages, in the order of LANGUAGES; English is always one of them */
-    private List<String> chosen() {
+    public List<String> chosen() {
         List<String> rows = jdbc.queryForList("SELECT value FROM tenant_setting WHERE name = ?", String.class, SETTING);
         if (rows.isEmpty()) {
             return DEFAULT_LANGUAGES;

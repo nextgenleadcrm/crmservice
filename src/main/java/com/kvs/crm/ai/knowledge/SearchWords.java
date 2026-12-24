@@ -22,18 +22,18 @@ final class SearchWords {
 
     /** Words that ask for the same thing. In the form {@link #base} gives. */
     private static final List<Set<String>> SAME = List.of(
-            words("time timing hour open close when samay baje kab khulta khulti समय बजे कब खुलता खुलती टाइम टाइमिंग"),
-            words("visit visiting visitor milne milna मिलने मिलना"),
-            words("fee price cost charge rate kharcha kharch paisa paise फीस फ़ीस शुल्क खर्च कीमत पैसे"),
-            words("address location direction where kahan kaha pata पता कहाँ कहां"),
+            words("time timing hour open close when samay baje kab khulta khulti समय बजे कब खुलता खुलती टाइम टाइमिंग घण्टा खुल्छ खुल्ने कहिले"),
+            words("visit visiting visitor milne milna मिलने मिलना भेट्न भेट्ने"),
+            words("fee price cost charge rate kharcha kharch paisa paise फीस फ़ीस शुल्क खर्च कीमत पैसे मूल्य पैसा"),
+            words("address location direction where kahan kaha pata पता कहाँ कहां ठेगाना"),
             words("doctor डॉक्टर डाक्टर चिकित्सक"),
             words("parking पार्किंग"),
             words("insurance cashless mediclaim bima बीमा कैशलेस"),
             words("department speciality vibhag विभाग"),
             words("report रिपोर्ट"),
-            words("test lab janch jaanch जांच जाँच टेस्ट"),
+            words("test lab janch jaanch जांच जाँच टेस्ट परीक्षण"),
             words("ambulance एम्बुलेंस"),
-            words("appointment booking अपॉइंटमेंट"));
+            words("appointment booking अपॉइंटमेंट अपोइन्टमेन्ट"));
 
     private static final Set<String> COMMON = words("a an the i me my we our you your he she it its they them this that these those is are was were be been am do doe did "
             + "have has had can could will would shall should may to of in on at for from with by and or but if so as not no yes what which who whom why how "
@@ -41,7 +41,11 @@ final class SearchWords {
             + "hai hain ho hota hoti tha thi ka ki ke ko se me mein main mera meri mere aap aapka aapke aapki hum humein mujhe kya kaun kaise kitna kitne kitni "
             + "aur ya bhi par pe tak nahi nahin haan ji kar karo karna karne do de dena bhej batao bataiye chahiye namaste "
             + "है हैं हो होता होती था थी का की के को से में मैं मेरा मेरी मेरे आप आपका आपके आपकी हम हमें मुझे क्या कौन कैसे कितना कितने कितनी "
-            + "और या भी पर तक नहीं हाँ हां जी कर करना करने दो दे दें यह वह ये वे इस उस बताएं बताइए चाहिए नमस्ते अस्पताल");
+            + "और या भी पर तक नहीं हाँ हां जी कर करना करने दो दे दें यह वह ये वे इस उस बताएं बताइए चाहिए नमस्ते अस्पताल "
+            + "छ छन् छु हुन् हुन्छ हुनुहुन्छ ले लाई र वा पनि म हामी मेरो हाम्रो तपाईं के कुन कसरी कति यो त्यो कृपया "
+            + "गर्न गर्ने गर्नु गर्नुहोस् चाहन्छु चाहियो भन्नुहोस् दिनुहोस् छैन होइन धन्यवाद");
+    /** Nepali writes these at the end of the word (डाक्टरको, अस्पतालमा), where Hindi writes a word of its own */
+    private static final List<String> NEPALI_ENDINGS = List.of("हरूको", "हरू", "सँग", "लाई", "बाट", "को", "मा", "ले");
 
     private SearchWords() {
     }
@@ -74,6 +78,12 @@ final class SearchWords {
 
     private static String base(String word) {
         String lower = word.toLowerCase(Locale.ROOT);
+        for (String ending : NEPALI_ENDINGS) {
+            // A short word keeps its ending, such as बीमा (insurance) and दमा (asthma)
+            if (lower.endsWith(ending) && lower.length() - ending.length() >= 3) {
+                return lower.substring(0, lower.length() - ending.length());
+            }
+        }
         boolean plural = lower.length() > 3 && lower.endsWith("s") && !lower.endsWith("ss");
         return plural ? lower.substring(0, lower.length() - 1) : lower;
     }

@@ -23,8 +23,11 @@ public class AnswerReader {
         this.json = json;
     }
 
-    /** @param firstReply the agent has not replied in this conversation yet, so its reply starts with the disclosure line */
-    public AgentAnswer read(AiRawAnswer raw, AgentTexts texts, boolean firstReply) {
+    /**
+     * @param firstReply the agent has not replied in this conversation yet, so its reply starts with the disclosure line
+     * @param chosen     the language the customer chose, which the fixed texts follow; null for the one the model names
+     */
+    public AgentAnswer read(AiRawAnswer raw, AgentTexts texts, boolean firstReply, String chosen) {
         if (raw.stop() == Stop.REFUSED) {
             return handoff("other", "other", Outcome.REFUSED);
         }
@@ -32,7 +35,7 @@ public class AnswerReader {
         if (node == null) {
             return handoff("other", "other", Outcome.UNUSABLE);
         }
-        String language = oneOf(node.path("language").asText(), AnswerSchema.LANGUAGES, "other");
+        String language = chosen != null ? chosen : oneOf(node.path("language").asText(), AnswerSchema.LANGUAGES, "other");
         String reason = oneOf(node.path("reason").asText(), AnswerSchema.REASONS, "other");
         String reply = node.path("reply").asText("").strip();
         return switch (node.path("action").asText()) {

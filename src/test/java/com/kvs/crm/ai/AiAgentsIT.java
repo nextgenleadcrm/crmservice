@@ -215,9 +215,50 @@ class AiAgentsIT {
         assertThat(connection.getValue().model()).isEqualTo(INDIA_MODEL);
         assertThat(prompt.getValue().stableSystem()).contains("No medical advice", "Parking is free.");
 
+        Map<String, Object> hindi = chat("Is parking free?");
+        hindi.put("language", "hi");
+        assertThat(call("manager@test", HttpMethod.POST, "/playground", hindi).getBody().get("reply").toString())
+                .startsWith("आप हमारे ऑटोमेटेड असिस्टेंट").endsWith("Parking is free.");
+
         modelSays("handoff", "Take two tablets", "medical");
         Map<String, Object> handoff = call("manager@test", HttpMethod.POST, "/playground", chat("Which medicine?")).getBody();
-        assertThat(handoff).containsEntry("action", "HANDOFF").containsEntry("reason", "medical").containsEntry("reply", null);
+        assertThat(handoff).containsEntry("action", "HANDOFF").containsEntry("reason", "medical")
+                .containsEntry("reply", "Thank you for your message. Our team will reply to you here as soon as possible."); // never the model's own words
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void theFixedTextsAreWrittenPerLanguageAndALanguageLeftOutIsKept() {
+        assertThat((List<String>) call("manager@test", HttpMethod.GET, "/config", null).getBody().get("textLanguages")).containsExactly("en", "hi", "ne");
+        Map<String, Object> saved = call("admin@test", HttpMethod.PUT, "/config",
+                setup("moreTexts", Map.of("ne", Map.of("disclosure", " नमस्ते, म बोट हुँ। "), "bn", Map.of("emergency", "112")))).getBody();
+        assertThat((List<String>) saved.get("textLanguages")).containsExactly("en", "hi", "ne", "bn"); // Bengali has a text, so it is shown
+        assertThat(((Map<String, Map<String, Object>>) saved.get("moreTexts")).get("ne")).containsEntry("disclosure", "नमस्ते, म बोट हुँ।").containsEntry("emergency", null);
+
+        modelSays("reply", "Yes.", "none");
+        Map<String, Object> nepali = chat("Is parking free?");
+        nepali.put("language", "ne");
+        assertThat(call("manager@test", HttpMethod.POST, "/playground", nepali).getBody()).containsEntry("reply", "नमस्ते, म बोट हुँ।\n\nYes.");
+
+        // English and Hindi have only the handover text here
+        assertThat(((Map<String, Map<String, Object>>) call("admin@test", HttpMethod.PUT, "/config", setup("moreTexts", Map.of("hi", Map.of("handover", "हम जवाब देंगे।"))))
+                .getBody().get("moreTexts")).get("hi")).containsEntry("handover", "हम जवाब देंगे।");
+        modelSays("handoff", "", "medical");
+        Map<String, Object> hindi = chat("Which medicine?");
+        hindi.put("language", "hi");
+        assertThat(call("manager@test", HttpMethod.POST, "/playground", hindi).getBody()).containsEntry("reply", "हम जवाब देंगे।");
+        assertError(call("admin@test", HttpMethod.PUT, "/config", setup("moreTexts", Map.of("hi", Map.of("emergency", "112")))), 400, "bad_texts");
+        call("admin@test", HttpMethod.PUT, "/config", setup("moreTexts", Map.of("hi", Map.of("handover", ""))));
+
+        // A page from before this field sends none: nothing is lost. A blank one goes back to the built-in text.
+        assertThat((Map<String, Object>) call("admin@test", HttpMethod.PUT, "/config", setup()).getBody().get("moreTexts")).containsOnlyKeys("ne", "bn");
+        assertThat((Map<String, Object>) call("admin@test", HttpMethod.PUT, "/config", setup("moreTexts", Map.of("ne", Map.of("disclosure", "", "emergency", " ")))).getBody()
+                .get("moreTexts")).containsOnlyKeys("bn");
+        assertThat(jdbc.queryForList("SELECT array_to_string(fields, ',') FROM acmedata.settings_audit WHERE area = 'ai' ORDER BY id", String.class))
+                .anyMatch(f -> f.contains("texts_ne") && f.contains("texts_bn")).noneMatch(f -> f.contains("112"));
+
+        assertError(call("admin@test", HttpMethod.PUT, "/config", setup("moreTexts", Map.of("xx", Map.of("emergency", "112")))), 400, "unknown_language");
+        assertError(call("admin@test", HttpMethod.PUT, "/config", setup("moreTexts", Map.of("ne", Map.of("emergency", "x".repeat(501))))), 400, "text_too_long");
     }
 
     @Test
@@ -235,6 +276,9 @@ class AiAgentsIT {
         Map<String, Object> otherBranch = chat("Hi");
         otherBranch.put("branchId", "00000000-0000-0000-0000-000000000001");
         assertError(call("manager@test", HttpMethod.POST, "/playground", otherBranch), 400, "unknown_branch");
+        Map<String, Object> otherLanguage = chat("Hi");
+        otherLanguage.put("language", "xx");
+        assertError(call("manager@test", HttpMethod.POST, "/playground", otherLanguage), 400, "unknown_language");
         verify(gateway, never()).generate(any(), any());
     }
 

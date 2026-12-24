@@ -24,7 +24,8 @@ import java.util.UUID;
 public class LeadPrompts {
 
     /** toString shows no name or number */
-    public record Lead(String status, UUID conversationId, UUID branchId, String branch, String contactName, String phone, String ownerName) {
+    public record Lead(String status, UUID conversationId, UUID branchId, String branch, String contactName, String phone, String language,
+                       String ownerName) {
         @Override
         public String toString() {
             return "Lead[" + status + ", " + conversationId + "]";
@@ -46,11 +47,11 @@ public class LeadPrompts {
     }
 
     public Lead lead(UUID dealId) {
-        return jdbc.query("SELECT d.status, d.conversation_id, d.branch_id, b.name AS branch, c.name AS contact, c.phone, u.name AS owner FROM deals d "
+        return jdbc.query("SELECT d.status, d.conversation_id, d.branch_id, b.name AS branch, c.name AS contact, c.phone, c.language, u.name AS owner FROM deals d "
                         + "JOIN contacts c ON c.id = d.contact_id LEFT JOIN branch b ON b.id = d.branch_id "
                         + "LEFT JOIN common.users u ON u.id = d.assigned_to AND u.tenant_id = d.tenant_id WHERE d.id = ?",
                 (rs, i) -> new Lead(rs.getString("status"), rs.getObject("conversation_id", UUID.class), rs.getObject("branch_id", UUID.class), rs.getString("branch"),
-                        rs.getString("contact"), rs.getString("phone"), rs.getString("owner")), dealId)
+                        rs.getString("contact"), rs.getString("phone"), rs.getString("language"), rs.getString("owner")), dealId)
                 .stream().findFirst().orElseThrow(ApiException::notFound);
     }
 
@@ -71,7 +72,7 @@ public class LeadPrompts {
     private Situation situation(Lead lead, List<Turn> turns) {
         Instant now = clock.instant();
         BusinessHours.Week week = hours.week();
-        return new Situation(lead.branch(), week.isOpen(now), week.describeOpening(now), knowledge.find(turns, lead.branchId()).texts());
+        return new Situation(lead.language(), lead.branch(), week.isOpen(now), week.describeOpening(now), knowledge.find(turns, lead.branchId()).texts());
     }
 
     /** The latest messages, oldest first. A lead from a phone call has no conversation, and so none. */
