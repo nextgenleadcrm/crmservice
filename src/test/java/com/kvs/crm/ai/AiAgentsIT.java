@@ -157,6 +157,11 @@ class AiAgentsIT {
                 setup("model", "global.anthropic.claude-haiku-5-5", "indiaConfirmed", true)), 400, "india_not_available");
         assertError(call("admin@test", HttpMethod.PUT, "/config",
                 setup("provider", "ANTHROPIC", "model", "claude-haiku-5-5", "indiaConfirmed", true)), 400, "india_not_available");
+        assertError(call("admin@test", HttpMethod.PUT, "/config",
+                setup("provider", "GEMINI", "model", "", "indiaConfirmed", true)), 400, "india_not_available");
+        // It can be saved for the Playground, with its own model and address
+        assertThat(call("admin@test", HttpMethod.PUT, "/config", setup("provider", "GEMINI", "model", "", "baseUrl", "https://8.8.8.8/v1")).getBody())
+                .containsEntry("model", "gemini-3.5-flash-lite").containsEntry("baseUrl", null).containsEntry("indiaRoute", "NOT_AVAILABLE");
 
         Map<String, Object> confirmed = call("admin@test", HttpMethod.PUT, "/config", setup("indiaConfirmed", true)).getBody();
         assertThat(confirmed).containsEntry("indiaRoute", "SUPPORTED");

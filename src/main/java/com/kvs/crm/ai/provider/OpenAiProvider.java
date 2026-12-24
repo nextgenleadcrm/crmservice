@@ -19,10 +19,11 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
- * OpenAI, and any API of the same /chat/completions shape. Not every compatible API knows a JSON schema or an effort level: when
+ * OpenAI, Google's Gemini API in its OpenAI-compatible form, and any API of the same /chat/completions shape. Not every compatible API knows a JSON schema or an effort level: when
  * a request with them is refused (HTTP 400 or 422), it is sent once more without them. The prompt asks for the same JSON, and an
  * answer that isn't that JSON becomes a handoff.
  */
@@ -48,19 +49,45 @@ class OpenAiProvider implements AiProvider {
 
     @Override
     public boolean supports(AiProviderKind kind) {
-        return kind == AiProviderKind.OPENAI || kind == AiProviderKind.OPENAI_COMPATIBLE;
+        return kind == AiProviderKind.OPENAI || kind == AiProviderKind.GEMINI || kind == AiProviderKind.OPENAI_COMPATIBLE;
     }
 
     @Override
     public AiRawAnswer generate(AiConnection connection, AiPrompt prompt) {
         HttpResponse<String> response = send(connection, body(connection, prompt, true));
-        if (response.statusCode() == 400 || response.statusCode() == 422) {
+        if (response.statusCode() == 422 || response.statusCode() == 400 && failure(response).code() != Code.INVALID_KEY) {
             response = send(connection, body(connection, prompt, false));
         }
         if (response.statusCode() / 100 != 2) {
-            throw new AiCallException(AiCallException.ofStatus(response.statusCode()), "HTTP " + response.statusCode());
+            throw failure(response);
         }
         return toAnswer(response.body());
+    }
+
+    /**
+     * OpenAI sends the same status for different problems: 401 for a wrong key and for a key of another region, 429 for too many
+     * requests and for an empty account. Its error code tells them apart. Gemini answers a wrong key with a 400, wraps the error in
+     * a list and has a status word in place of the code. Only the code is kept, never the message.
+     */
+    private AiCallException failure(HttpResponse<String> response) {
+        String reason = "";
+        try {
+            JsonNode root = json.readTree(response.body());
+            JsonNode error = (root.isArray() ? root.path(0) : root).path("error");
+            reason = error.path("code").isTextual() ? error.path("code").asText() : error.path("status").asText("");
+            if ("INVALID_ARGUMENT".equals(reason) && error.path("message").asText("").toLowerCase(Locale.ROOT).contains("api key")) {
+                reason = "invalid_api_key";
+            }
+        } catch (JsonProcessingException e) {
+            // Not JSON: the status alone decides
+        }
+        Code code = switch (reason) {
+            case "incorrect_hostname" -> Code.WRONG_REGION;
+            case "credit_balance_exhausted", "insufficient_quota" -> Code.NO_CREDIT;
+            case "invalid_api_key" -> Code.INVALID_KEY;
+            default -> AiCallException.ofStatus(response.statusCode());
+        };
+        return new AiCallException(code, "HTTP " + response.statusCode() + (reason.matches("[A-Za-z_]{1,40}") ? " " + reason : ""));
     }
 
     private Map<String, Object> body(AiConnection connection, AiPrompt prompt, boolean full) {
@@ -85,7 +112,8 @@ class OpenAiProvider implements AiProvider {
     }
 
     private HttpResponse<String> send(AiConnection connection, Map<String, Object> body) {
-        String base = connection.baseUrl() == null ? AiProviderKind.OPENAI_DEFAULT_URL : connection.baseUrl();
+        String base = connection.baseUrl() != null ? connection.baseUrl()
+                : connection.kind() == AiProviderKind.GEMINI ? AiProviderKind.GEMINI_URL : AiProviderKind.OPENAI_DEFAULT_URL;
         // Checked on every call, not only on save: a name can point somewhere else later
         if (!urls.allowed(base)) {
             throw new AiCallException(Code.UNAVAILABLE, "base URL not allowed");
@@ -121,7 +149,10 @@ class OpenAiProvider implements AiProvider {
         }
         JsonNode usage = root.path("usage");
         long cached = usage.path("prompt_tokens_details").path("cached_tokens").asLong(0);
-        Usage counts = new Usage(Math.max(0, usage.path("prompt_tokens").asLong(0) - cached), usage.path("completion_tokens").asLong(0), 0, cached);
+        long prompt = usage.path("prompt_tokens").asLong(0);
+        // An API that leaves the thinking tokens out of completion_tokens still has them in the total, and they are billed as output
+        long output = Math.max(usage.path("completion_tokens").asLong(0), usage.path("total_tokens").asLong(0) - prompt);
+        Usage counts = new Usage(Math.max(0, prompt - cached), output, 0, cached);
         String finish = choice.path("finish_reason").asText("");
         boolean refused = "content_filter".equals(finish) || !choice.path("message").path("refusal").asText("").isBlank();
         Stop stop = refused ? Stop.REFUSED : "stop".equals(finish) ? Stop.DONE : Stop.INCOMPLETE;

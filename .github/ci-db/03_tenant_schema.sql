@@ -1011,7 +1011,7 @@ CREATE TABLE IF NOT EXISTS template_variable (
 CREATE TABLE IF NOT EXISTS ai_config (
     tenant_id            varchar(100) PRIMARY KEY,
     provider             text         NOT NULL CONSTRAINT ai_config_provider_check
-                         CHECK (provider IN ('BEDROCK', 'ANTHROPIC', 'OPENAI', 'OPENAI_COMPATIBLE')),
+                         CHECK (provider IN ('BEDROCK', 'ANTHROPIC', 'OPENAI', 'GEMINI', 'OPENAI_COMPATIBLE')),
     base_url             text,                                -- OPENAI: optional (the India endpoint); OPENAI_COMPATIBLE: required; else NULL
     model                text         NOT NULL,
     effort               text         NOT NULL DEFAULT 'low' CONSTRAINT ai_config_effort_check CHECK (effort IN ('low', 'medium', 'high')),
@@ -1050,3 +1050,28 @@ CREATE TABLE IF NOT EXISTS ai_usage_log (
     created_at          timestamptz  NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS ix_ai_usage_log_created ON ai_usage_log (created_at);
+
+-- What the hospital tells the agent: documents, for every branch or for one
+CREATE TABLE IF NOT EXISTS ai_knowledge_doc (
+    id          uuid         PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id   varchar(100) NOT NULL,
+    branch_id   uuid         REFERENCES branch(id),           -- NULL = every branch
+    title       text         NOT NULL CONSTRAINT ai_knowledge_doc_title_check CHECK (char_length(title) <= 200),
+    content     text         NOT NULL CONSTRAINT ai_knowledge_doc_content_check CHECK (char_length(content) <= 50000),
+    created_by  uuid         NOT NULL,
+    created_at  timestamptz  NOT NULL DEFAULT now(),
+    updated_by  uuid         NOT NULL,
+    updated_at  timestamptz  NOT NULL DEFAULT now()
+);
+
+-- The documents cut into pieces of about 800 characters, each starting with its title. Saving a document makes them again.
+CREATE TABLE IF NOT EXISTS ai_knowledge_chunk (
+    id           uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
+    doc_id       uuid        NOT NULL REFERENCES ai_knowledge_doc(id) ON DELETE CASCADE,
+    branch_id    uuid,                                        -- copied from the document, so the search needs no join
+    chunk_index  int         NOT NULL,
+    content      text        NOT NULL,
+    fts          tsvector    GENERATED ALWAYS AS (to_tsvector('simple', content)) STORED
+);
+CREATE INDEX IF NOT EXISTS ix_ai_knowledge_chunk_doc ON ai_knowledge_chunk (doc_id);
+CREATE INDEX IF NOT EXISTS ix_ai_knowledge_chunk_fts ON ai_knowledge_chunk USING gin (fts);

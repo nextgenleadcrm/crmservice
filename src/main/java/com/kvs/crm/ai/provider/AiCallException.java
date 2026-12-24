@@ -8,6 +8,8 @@ public class AiCallException extends RuntimeException {
 
     public enum Code {
         INVALID_KEY("invalid_key", "The provider refused this key."),
+        WRONG_REGION("wrong_region", "This key belongs to another region than the base URL. Use a key from a project made in that region."),
+        NO_CREDIT("no_credit", "The provider account has no credit left."),
         MODEL_NOT_FOUND("model_not_found", "The provider doesn't have this model, or this key may not use it."),
         RATE_LIMITED("rate_limited", "The provider is limiting requests, or the account has no credit left. Try again later."),
         TIMEOUT("ai_timeout", "The provider did not answer in time."),
@@ -47,7 +49,8 @@ public class AiCallException extends RuntimeException {
         return switch (status) {
             case 401, 403 -> Code.INVALID_KEY;
             case 404 -> Code.MODEL_NOT_FOUND;
-            case 402, 429 -> Code.RATE_LIMITED;
+            case 402 -> Code.NO_CREDIT;
+            case 429 -> Code.RATE_LIMITED;
             case 408, 504 -> Code.TIMEOUT;
             default -> status >= 500 ? Code.UNAVAILABLE : Code.BAD_REQUEST;
         };

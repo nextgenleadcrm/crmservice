@@ -3,6 +3,7 @@ package com.kvs.crm.ai.playground;
 import com.kvs.crm.ai.config.AiConfigService;
 import com.kvs.crm.ai.config.AiConfigService.Ready;
 import com.kvs.crm.ai.config.AiRateLimiter;
+import com.kvs.crm.ai.knowledge.KnowledgeSearch;
 import com.kvs.crm.ai.prompt.AgentAnswer;
 import com.kvs.crm.ai.prompt.PromptBuilder;
 import com.kvs.crm.ai.prompt.PromptBuilder.Situation;
@@ -45,7 +46,8 @@ public class PlaygroundService {
     public record ChatRequest(List<ChatMessage> messages, UUID branchId) {
     }
 
-    public record ChatAnswer(String action, String reply, String reason, String language, String outcome) {
+    /** {@code knowledge}: the titles of the documents the agent was given */
+    public record ChatAnswer(String action, String reply, String reason, String language, String outcome, List<String> knowledge) {
         @Override
         public String toString() {
             return "ChatAnswer[" + action + ", " + reason + ", " + outcome + "]";
@@ -56,17 +58,19 @@ public class PlaygroundService {
     private final AgentRunner agent;
     private final AiRateLimiter limiter;
     private final AiProperties props;
+    private final KnowledgeSearch knowledge;
     private final LeadAccess access;
     private final BusinessHours hours;
     private final JdbcTemplate jdbc;
     private final Clock clock;
 
     public PlaygroundService(AiConfigService config, AgentRunner agent, AiRateLimiter limiter, AiProperties props,
-                             LeadAccess access, BusinessHours hours, JdbcTemplate jdbc, Clock clock) {
+                             KnowledgeSearch knowledge, LeadAccess access, BusinessHours hours, JdbcTemplate jdbc, Clock clock) {
         this.config = config;
         this.agent = agent;
         this.limiter = limiter;
         this.props = props;
+        this.knowledge = knowledge;
         this.access = access;
         this.hours = hours;
         this.jdbc = jdbc;
@@ -83,11 +87,13 @@ public class PlaygroundService {
 
         Instant now = clock.instant();
         BusinessHours.Week week = hours.week();
-        Situation situation = new Situation(branch, week.isOpen(now), week.describeOpening(now), List.of());
+        KnowledgeSearch.Found found = knowledge.find(turns, request.branchId());
+        Situation situation = new Situation(branch, week.isOpen(now), week.describeOpening(now), found.texts());
         boolean firstReply = turns.stream().noneMatch(t -> t.role() == Role.AGENT);
         AgentAnswer answer = agent.ask(new Call(Mode.PLAYGROUND, caller.id(), null), ready,
                 PromptBuilder.build(ready.businessContext(), situation, turns), firstReply);
-        return new ChatAnswer(answer.action().name(), answer.reply(), answer.reason(), answer.language(), answer.outcome().name());
+        return new ChatAnswer(answer.action().name(), answer.reply(), answer.reason(), answer.language(), answer.outcome().name(),
+                found.titles());
     }
 
     private static List<Turn> turns(List<ChatMessage> messages) {

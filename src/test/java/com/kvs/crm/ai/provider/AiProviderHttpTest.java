@@ -143,6 +143,45 @@ class AiProviderHttpTest {
     }
 
     @Test
+    void openAisErrorCodeTellsARegionFromAKeyAndAnEmptyAccountFromALimit() {
+        for (var expected : List.of(new Object[]{401, "incorrect_hostname", Code.WRONG_REGION}, new Object[]{401, "invalid_api_key", Code.INVALID_KEY},
+                new Object[]{429, "credit_balance_exhausted", Code.NO_CREDIT}, new Object[]{429, "insufficient_quota", Code.NO_CREDIT},
+                new Object[]{429, "rate_limit_exceeded", Code.RATE_LIMITED}, new Object[]{402, "Secret detail", Code.NO_CREDIT})) {
+            answer = c -> new Reply((int) expected[0], "{\"error\":{\"code\":\"%s\",\"message\":\"secret detail\"}}".formatted(expected[1]), 0);
+            AiCallException e = catchThrowableOfType(() -> openAi.generate(compatible(), PROMPT), AiCallException.class);
+            assertThat(e.code()).isEqualTo(expected[2]);
+            assertThat(e.getMessage()).doesNotContainIgnoringCase("secret detail");
+        }
+        answer = c -> new Reply(401, "<html>", 0);
+        assertThat(catchThrowableOfType(() -> openAi.generate(compatible(), PROMPT), AiCallException.class).code()).isEqualTo(Code.INVALID_KEY);
+    }
+
+    @Test
+    void geminiGetsAnOpenAiRequestAndItsErrorsAreRead() {
+        AiConnection gemini = new AiConnection(AiProviderKind.GEMINI, base + "/v1beta/openai", "gemini-3.5-flash-lite", "low", "test-gemini");
+        answer = c -> new Reply(200, """
+                {"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{}"}}],
+                 "usage":{"prompt_tokens":100,"completion_tokens":7,"total_tokens":150}}""", 0);
+        assertThat(openAi.generate(gemini, PROMPT)).isEqualTo(new AiRawAnswer(Stop.DONE, "{}", new Usage(100, 50, 0, 0)));
+        Call call = calls.get(0);
+        assertThat(call.path()).isEqualTo("/v1beta/openai/chat/completions");
+        assertThat(call.authorization()).isEqualTo("Bearer test-gemini");
+        assertThat(call.body().path("reasoning_effort").asText()).isEqualTo("low");
+        assertThat(call.body().path("response_format").path("type").asText()).isEqualTo("json_schema");
+        assertThat(call.body().has("store")).isFalse();
+
+        for (var expected : List.of(new Object[]{400, "INVALID_ARGUMENT", "Please pass a valid API key", Code.INVALID_KEY, 1},
+                new Object[]{400, "INVALID_ARGUMENT", "Unknown field", Code.BAD_REQUEST, 2}, new Object[]{403, "PERMISSION_DENIED", "x", Code.INVALID_KEY, 1},
+                new Object[]{404, "NOT_FOUND", "x", Code.MODEL_NOT_FOUND, 1}, new Object[]{429, "RESOURCE_EXHAUSTED", "x", Code.RATE_LIMITED, 1})) {
+            calls.clear();
+            answer = c -> new Reply((int) expected[0], "[{\"error\":{\"code\":%s,\"message\":\"%s\",\"status\":\"%s\"}}]"
+                    .formatted(expected[0], expected[2], expected[1]), 0);
+            assertThat(catchThrowableOfType(() -> openAi.generate(gemini, PROMPT), AiCallException.class).code()).isEqualTo(expected[3]);
+            assertThat(calls).hasSize((int) expected[4]);
+        }
+    }
+
+    @Test
     void aSlowProviderIsATimeout() {
         answer = c -> new Reply(200, "{}", 1600);
         assertThat(catchThrowableOfType(() -> claude.generate(claudeConnection(), PROMPT), AiCallException.class).code()).isEqualTo(Code.TIMEOUT);

@@ -262,7 +262,7 @@ public class AiConfigService {
     }
 
     private String baseUrl(AiProviderKind provider, String typed) {
-        if (provider == AiProviderKind.BEDROCK || provider == AiProviderKind.ANTHROPIC) {
+        if (provider == AiProviderKind.BEDROCK || provider == AiProviderKind.ANTHROPIC || provider == AiProviderKind.GEMINI) {
             return null; // their addresses are ours to choose
         }
         if (typed == null) {
