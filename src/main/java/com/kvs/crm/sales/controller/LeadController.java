@@ -51,11 +51,22 @@ public class LeadController {
                                        @RequestParam(required = false) String q,
                                        @RequestParam(required = false) String branchId,
                                        @RequestParam(required = false) String sort,
+                                       @RequestParam(required = false) String dir,
+                                       @RequestParam(required = false) String entryNumber,
                                        @RequestParam(defaultValue = "0") int page,
                                        @RequestParam(defaultValue = "50") int size,
                                        Principal principal) {
         UserRef caller = currentUser.require(principal);
-        return ResponseEntity.ok(queries.list(caller, scope, stage, q, branchId, sort, page, size, clock.instant()));
+        return ResponseEntity.ok(queries.list(caller,
+                new LeadQueryService.ListQuery(scope, stage, q, branchId, entryNumber, sort, dir, page, size), clock.instant()));
+    }
+
+    /** How many leads of the list came in on each business number: the Queue's number chips (plan 10, phase 4) */
+    @GetMapping("/entry-numbers")
+    public ResponseEntity<Object> entryNumbers(@RequestParam(required = false) String scope,
+                                               @RequestParam(required = false) String branchId,
+                                               Principal principal) {
+        return ResponseEntity.ok(queries.entryNumbers(currentUser.require(principal), scope, branchId));
     }
 
     @GetMapping("/{id}")

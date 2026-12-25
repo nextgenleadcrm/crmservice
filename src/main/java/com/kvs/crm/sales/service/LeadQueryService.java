@@ -25,6 +25,31 @@ public class LeadQueryService {
     static final Duration SERVICE_WINDOW = Duration.ofHours(24);
     static final int MAX_PAGE_SIZE = 100;
 
+    /** The number a lead came in on, for people: its label, else its phone. Needs the joins wn and xn of ROW_SQL. */
+    static final String ENTRY_LABEL = "COALESCE(NULLIF(wn.label, ''), wn.display_phone, NULLIF(xn.label, ''), xn.exophone)";
+    /** The value of entryNumber that asks for the leads that came in on no known number */
+    public static final String NO_NUMBER = "none";
+
+    /** A possible emergency stays on top whatever the column sort: the next free rep gets it first, too */
+    private static final String EMERGENCY_FIRST = "CASE WHEN cv.ai_handoff_reason = 'emergency' THEN 0 ELSE 1 END";
+
+    /**
+     * The Queue's columns as sort keys, ascending then descending. Empty values go last either way, and ties go to the
+     * shortest wait. "waiting" ascending is the shortest wait first, which is the newest message.
+     */
+    private static final Map<String, String[]> COLUMN_ORDER = Map.of(
+            "waiting", new String[] {"cv.last_message_at DESC NULLS LAST", "cv.last_message_at ASC NULLS LAST"},
+            "customer", both("lower(NULLIF(c.name, ''))"),
+            // WhatsApp and calls apart, then by the number's label, so a number's leads come together
+            "channel", new String[] {"upper(d.channel) ASC, lower(" + ENTRY_LABEL + ") ASC NULLS LAST",
+                    "upper(d.channel) DESC, lower(" + ENTRY_LABEL + ") DESC NULLS LAST"},
+            "bot", both("NULLIF(lower(concat_ws(' ', c.language, d.product)), '')"),
+            "last", both("lower(NULLIF(cv.last_message_text, ''))"));
+
+    private static String[] both(String expression) {
+        return new String[] {expression + " ASC NULLS LAST", expression + " DESC NULLS LAST"};
+    }
+
     private static final String ROW_SQL =
             "SELECT d.id, d.title, d.status, d.channel, d.product, d.assigned_to, d.value, d.notes, d.next_follow_up_at, "
                     + "d.quantity, d.size, d.delivery_address, "
@@ -34,7 +59,7 @@ public class LeadQueryService {
                     + "cv.last_message_text, cv.last_message_at, cv.last_inbound_at, cv.ai_reply_count, cv.ai_paused, cv.ai_handoff_reason, lr.sla_due_at, lr.queued_at, "
                     + "d.entry_number, b.id AS branch_id, b.name AS branch_name, "
                     // The number the lead came in on, for people: its label, else its phone (docs/plans/10-multiple-numbers.md)
-                    + "COALESCE(NULLIF(wn.label, ''), wn.display_phone, NULLIF(xn.label, ''), xn.exophone) AS entry_label, "
+                    + ENTRY_LABEL + " AS entry_label, "
                     + "COALESCE(wn.display_phone, xn.exophone) AS entry_phone, "
                     // How many numbers of the lead's channel the tenant has: the "via" tag is shown only when there are 2 or more
                     + "CASE WHEN upper(d.channel) = 'CALL' THEN (SELECT count(*) FROM exotel_config) "
@@ -63,7 +88,24 @@ public class LeadQueryService {
         this.broadcastLinks = broadcastLinks;
     }
 
-    public record Page(List<Map<String, Object>> items, int page, int size) {
+    /** One page of leads, and how many leads match in all (the pager's total) */
+    public record Page(List<Map<String, Object>> items, int page, int size, long total) {
+    }
+
+    /**
+     * What a lead list asks for. entryNumber keeps the leads that came in on that WhatsApp number (its Phone Number ID) or
+     * ExoPhone, or on none ({@link #NO_NUMBER}). dir ("asc", the default, or "desc") goes with a column sort.
+     */
+    public record ListQuery(String scope, String stage, String q, String branchId, String entryNumber, String sort, String dir,
+                            int page, int size) {
+    }
+
+    /** How many listed leads came in on one number, for the Queue's number chips. entryNumber is null for none. */
+    public record EntryNumberCount(String entryNumber, String channel, String label, String phone, long count) {
+    }
+
+    /** The where clause of a list and its parameters */
+    private record Filter(String sql, List<Object> args) {
     }
 
     /**
@@ -82,11 +124,61 @@ public class LeadQueryService {
         return list(caller, scope, stage, q, branchId, null, page, size, now);
     }
 
-    /**
-     * sort "recent" orders by the last message, newest first, as WhatsApp does (the Inbox). Anything else, including
-     * null, orders by SLA deadline first (the Queue), then by the last message.
-     */
     public Page list(UserRef caller, String scope, String stage, String q, String branchId, String sort, int page, int size, Instant now) {
+        return list(caller, new ListQuery(scope, stage, q, branchId, null, sort, null, page, size), now);
+    }
+
+    /**
+     * sort "recent" orders by the last message, newest first, as WhatsApp does (the Inbox). A Queue column (waiting,
+     * customer, channel, bot, last) orders by that column in dir, with a possible emergency on top. Anything else,
+     * including null, orders by SLA deadline first, then by the last message: old apps send no sort and keep that order.
+     */
+    public Page list(UserRef caller, ListQuery query, Instant now) {
+        Filter filter = filter(caller, query.scope(), query.stage(), query.q(), query.branchId(), query.entryNumber());
+        int safeSize = Math.max(1, Math.min(query.size(), MAX_PAGE_SIZE));
+        int safePage = Math.max(0, query.page());
+        List<Object> args = new ArrayList<>(filter.args());
+        args.add(safeSize);
+        args.add((long) safePage * safeSize);
+
+        String[] column = query.sort() == null ? null : COLUMN_ORDER.get(query.sort());
+        String order;
+        if (column != null) {
+            order = " ORDER BY " + EMERGENCY_FIRST + ", " + column["desc".equalsIgnoreCase(query.dir()) ? 1 : 0]
+                    + ", cv.last_message_at DESC NULLS LAST, d.id";
+        } else if ("recent".equals(query.sort())) {
+            order = " ORDER BY cv.last_message_at DESC NULLS LAST, lr.sla_due_at NULLS LAST";
+        } else {
+            order = " ORDER BY lr.sla_due_at NULLS LAST, cv.last_message_at DESC NULLS LAST";
+        }
+        List<Map<String, Object>> rows = jdbc.query(
+                ROW_SQL + filter.sql() + order + " LIMIT ? OFFSET ?",
+                (rs, i) -> row(rs, now), args.toArray());
+        Long total = jdbc.queryForObject("SELECT count(*) FROM deals d JOIN pipeline_stages s ON s.id = d.stage_id "
+                + "JOIN branch b ON b.id = d.branch_id JOIN contacts c ON c.id = d.contact_id" + filter.sql(), Long.class, filter.args().toArray());
+        return new Page(rows, safePage, safeSize, total == null ? 0 : total);
+    }
+
+    /**
+     * How many leads of the list came in on each number, most first, with the same scope, branch and access rules as
+     * the list. A number removed from Settings keeps its count with no label and no phone.
+     */
+    public List<EntryNumberCount> entryNumbers(UserRef caller, String scope, String branchId) {
+        Filter filter = filter(caller, scope, null, null, branchId, null);
+        return jdbc.query("SELECT d.entry_number, "
+                        + "CASE WHEN wn.phone_number_id IS NOT NULL THEN 'WHATSAPP' WHEN xn.exophone IS NOT NULL THEN 'CALL' END AS channel, "
+                        + ENTRY_LABEL + " AS label, COALESCE(wn.display_phone, xn.exophone) AS phone, count(*) AS n "
+                        + "FROM deals d JOIN pipeline_stages s ON s.id = d.stage_id JOIN branch b ON b.id = d.branch_id "
+                        + "JOIN contacts c ON c.id = d.contact_id "
+                        + "LEFT JOIN whatsapp_config wn ON wn.phone_number_id = d.entry_number "
+                        + "LEFT JOIN exotel_config xn ON xn.exophone = d.entry_number"
+                        + filter.sql() + " GROUP BY 1, 2, 3, 4 ORDER BY n DESC, lower(" + ENTRY_LABEL + ") NULLS LAST",
+                (rs, i) -> new EntryNumberCount(rs.getString("entry_number"), rs.getString("channel"), rs.getString("label"),
+                        rs.getString("phone"), rs.getLong("n")),
+                filter.args().toArray());
+    }
+
+    private Filter filter(UserRef caller, String scope, String stage, String q, String branchId, String entryNumber) {
         String effectiveScope = scope == null || scope.isBlank() ? "mine" : scope;
         List<Object> args = new ArrayList<>();
         StringBuilder where = new StringBuilder(" WHERE d.status = 'open'");
@@ -126,18 +218,13 @@ public class LeadQueryService {
             args.add("%" + q + "%");
             args.add("%" + q + "%");
         }
-        int safeSize = Math.max(1, Math.min(size, MAX_PAGE_SIZE));
-        int safePage = Math.max(0, page);
-        args.add(safeSize);
-        args.add((long) safePage * safeSize);
-
-        String order = "recent".equals(sort)
-                ? " ORDER BY cv.last_message_at DESC NULLS LAST, lr.sla_due_at NULLS LAST"
-                : " ORDER BY lr.sla_due_at NULLS LAST, cv.last_message_at DESC NULLS LAST";
-        List<Map<String, Object>> rows = jdbc.query(
-                ROW_SQL + where + order + " LIMIT ? OFFSET ?",
-                (rs, i) -> row(rs, now), args.toArray());
-        return new Page(rows, safePage, safeSize);
+        if (NO_NUMBER.equals(entryNumber)) {
+            where.append(" AND d.entry_number IS NULL");
+        } else if (entryNumber != null && !entryNumber.isBlank()) {
+            where.append(" AND d.entry_number = ?");
+            args.add(entryNumber.trim());
+        }
+        return new Filter(where.toString(), args);
     }
 
     /** One lead, with its assignment history. A rep who does not own it gets not found. */

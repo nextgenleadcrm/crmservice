@@ -150,6 +150,83 @@ class LeadApiIT {
         }
     }
 
+    // ---- the Queue by number, sorted by a column and paged on the server (plan 10, phase 4) ----
+
+    private UUID queuedOn(String entryNumber, Instant lastMessage) {
+        UUID lead = leadWithLastMessage(lastMessage);
+        jdbc.update("UPDATE " + SCHEMA + ".deals SET entry_number = ? WHERE id = ?", entryNumber, lead);
+        return lead;
+    }
+
+    private LeadQueryService.Page queue(String entryNumber, String sort, String dir, int page, int size) {
+        return TenantContext.callAs(TENANT, () -> queries.list(MANAGER_USER,
+                new LeadQueryService.ListQuery("queue", null, null, null, entryNumber, sort, dir, page, size), NOW));
+    }
+
+    @Test
+    void theQueueListsOneNumbersLeadsAndCountsEachNumber() {
+        removeTestNumbers();
+        try {
+            tenantNumber(jdbc, FRONT_DESK, false);
+            tenantNumber(jdbc, SALES_LINE, false);
+            jdbc.update("UPDATE " + SCHEMA + ".whatsapp_config SET label = 'Front desk', display_phone = '+91 80000 00771' WHERE phone_number_id = ?", FRONT_DESK);
+            jdbc.update("UPDATE " + SCHEMA + ".whatsapp_config SET label = '', display_phone = '+91 80000 00772' WHERE phone_number_id = ?", SALES_LINE);
+            UUID first = queuedOn(FRONT_DESK, NOW.minus(Duration.ofMinutes(5)));
+            UUID second = queuedOn(FRONT_DESK, NOW.minus(Duration.ofMinutes(9)));
+            UUID sales = queuedOn(SALES_LINE, NOW.minus(Duration.ofMinutes(7)));
+            UUID none = queuedOn(null, NOW.minus(Duration.ofMinutes(3)));
+            owns(jdbc, queuedOn(FRONT_DESK, NOW.minus(Duration.ofMinutes(1))), RAVI); // owned: not in the queue
+
+            var frontDesk = queue(FRONT_DESK, "waiting", "asc", 0, 50);
+            assertThat(frontDesk.items()).extracting(row -> row.get("id")).containsExactly(first, second);
+            assertThat(frontDesk.total()).isEqualTo(2);
+            assertThat(queue(SALES_LINE, null, null, 0, 50).items()).extracting(row -> row.get("id")).containsExactly(sales);
+            assertThat(queue(LeadQueryService.NO_NUMBER, null, null, 0, 50).items()).extracting(row -> row.get("id")).containsExactly(none);
+            assertThat(queue(null, null, null, 0, 50).total()).isEqualTo(4);
+
+            var counts = TenantContext.callAs(TENANT, () -> queries.entryNumbers(MANAGER_USER, "queue", null));
+            assertThat(counts).containsExactly(
+                    new LeadQueryService.EntryNumberCount(FRONT_DESK, "WHATSAPP", "Front desk", "+91 80000 00771", 2),
+                    new LeadQueryService.EntryNumberCount(SALES_LINE, "WHATSAPP", "+91 80000 00772", "+91 80000 00772", 1),
+                    new LeadQueryService.EntryNumberCount(null, null, null, null, 1));
+
+            // The counts follow the list's rules: a rep can't read the queue's
+            assertThatThrownBy(() -> TenantContext.callAs(TENANT, () -> queries.entryNumbers(REP_RAVI, "queue", null)))
+                    .isInstanceOf(ApiException.class);
+        } finally {
+            cleanLeads(jdbc);
+            removeTestNumbers();
+        }
+    }
+
+    @Test
+    void theQueueSortsByAColumnWithAPossibleEmergencyOnTopAndPagesWithATotal() {
+        UUID oldest = queuedOn(null, NOW.minus(Duration.ofHours(3)));
+        UUID middle = queuedOn(null, NOW.minus(Duration.ofMinutes(40)));
+        UUID newest = queuedOn(null, NOW.minus(Duration.ofMinutes(5)));
+        UUID emergency = queuedOn(null, NOW.minus(Duration.ofHours(1)));
+        jdbc.update("UPDATE " + SCHEMA + ".conversations SET ai_handoff_reason = 'emergency' WHERE id = "
+                + "(SELECT conversation_id FROM " + SCHEMA + ".deals WHERE id = ?)", emergency);
+
+        assertThat(queue(null, "waiting", "asc", 0, 50).items()).extracting(row -> row.get("id"))
+                .containsExactly(emergency, newest, middle, oldest);
+        assertThat(queue(null, "waiting", "desc", 0, 50).items()).extracting(row -> row.get("id"))
+                .containsExactly(emergency, oldest, middle, newest);
+
+        var page = queue(null, "waiting", "asc", 1, 2);
+        assertThat(page.items()).extracting(row -> row.get("id")).containsExactly(middle, oldest);
+        assertThat(page.total()).isEqualTo(4);
+
+        jdbc.update("UPDATE " + SCHEMA + ".contacts SET name = 'Zoya' WHERE id = (SELECT contact_id FROM " + SCHEMA + ".deals WHERE id = ?)", newest);
+        jdbc.update("UPDATE " + SCHEMA + ".contacts SET name = 'Aman' WHERE id = (SELECT contact_id FROM " + SCHEMA + ".deals WHERE id = ?)", oldest);
+        jdbc.update("UPDATE " + SCHEMA + ".contacts SET name = NULL WHERE id = (SELECT contact_id FROM " + SCHEMA + ".deals WHERE id = ?)", middle);
+        assertThat(queue(null, "customer", "asc", 0, 50).items()).extracting(row -> row.get("id"))
+                .containsExactly(emergency, oldest, newest, middle);
+
+        // An unknown sort keeps the old order, as old apps send none
+        assertThat(queue(null, "bogus", null, 0, 50).items()).hasSize(4);
+    }
+
     @Test
     void aLeadWithoutAConversationHasNoReplyNumber() {
         UUID lead = leadOwnedBy(RAVI);
