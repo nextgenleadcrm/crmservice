@@ -104,10 +104,15 @@ class ContactQueryServiceIT {
     void aManagerSeesTheConversationsOfAContactInTheirBranch() {
         UUID contact = contactNamed("Contact Kappa " + UUID.randomUUID(), true);
         conversation(contact, MAIN_BRANCH);
+        lead(jdbc, contact, "product-a");
 
         Map<String, Object> detail = TenantCall(() -> contacts.detail(manager, contact));
 
         assertThat((List<?>) detail.get("conversations")).hasSize(1);
+        // The stage's name is for reading; its code is the one /leads and the list use
+        Map<?, ?> open = (Map<?, ?>) ((List<?>) detail.get("openLeads")).get(0);
+        assertThat(open.get("stageCode")).isEqualTo("NEW");
+        assertThat(open.get("stage")).isEqualTo(jdbc.queryForObject("SELECT name FROM " + SCHEMA + ".pipeline_stages WHERE code = 'NEW' LIMIT 1", String.class));
     }
 
     /** A contact has at most one open lead per branch, so two open leads are at two branches */

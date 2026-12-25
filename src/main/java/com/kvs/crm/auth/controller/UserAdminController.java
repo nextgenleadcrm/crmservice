@@ -1,12 +1,15 @@
 package com.kvs.crm.auth.controller;
 
+import com.kvs.crm.auth.mobile.MobileAuthService;
 import com.kvs.crm.auth.service.AuthService;
+import com.kvs.crm.auth.service.SessionGuard;
 import com.kvs.crm.auth.service.UserAdminService;
 import com.kvs.crm.auth.service.UserAdminService.NewUser;
 import com.kvs.crm.auth.service.UserDirectory.UserRef;
 import com.kvs.core.tenancy.TenantContext;
 import com.kvs.crm.web.CurrentUser;
 import com.kvs.crm.web.PublicUrls;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -40,12 +43,14 @@ public class UserAdminController {
 
     private final UserAdminService users;
     private final AuthService auth;
+    private final MobileAuthService mobile;
     private final CurrentUser currentUser;
     private final PublicUrls urls;
 
-    public UserAdminController(UserAdminService users, AuthService auth, CurrentUser currentUser, PublicUrls urls) {
+    public UserAdminController(UserAdminService users, AuthService auth, MobileAuthService mobile, CurrentUser currentUser, PublicUrls urls) {
         this.users = users;
         this.auth = auth;
+        this.mobile = mobile;
         this.currentUser = currentUser;
         this.urls = urls;
     }
@@ -91,12 +96,16 @@ public class UserAdminController {
 
     /**
      * Changes the caller's own password. Every other session ends, so this returns a fresh token for this one, the same
-     * shape as sign-in.
+     * shape as sign-in. The mobile app gets its own shape, with a new refresh token.
      */
     @PostMapping("/api/v1/auth/password")
-    public ResponseEntity<Object> changeOwnPassword(@RequestBody PasswordChangeRequest body, Principal principal) {
+    public ResponseEntity<Object> changeOwnPassword(@RequestBody PasswordChangeRequest body, Principal principal, HttpServletRequest request) {
         UserRef caller = currentUser.require(principal);
-        users.changeOwnPassword(caller, body.currentPassword(), body.newPassword());
+        UUID mobileSession = SessionGuard.mobileSession(request);
+        users.changeOwnPassword(caller, body.currentPassword(), body.newPassword(), mobileSession);
+        if (mobileSession != null) {
+            return ResponseEntity.ok(mobile.afterPasswordChange(mobileSession));
+        }
         AuthService.Session session = auth.refresh(caller);
         return ResponseEntity.ok(Map.of(
                 "accessToken", session.accessToken(),

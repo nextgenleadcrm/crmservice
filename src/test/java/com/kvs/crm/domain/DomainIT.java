@@ -1,11 +1,13 @@
 package com.kvs.crm.domain;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kvs.crm.auth.service.AuthService;
 import com.kvs.crm.auth.service.RecoveryCodeSender;
 import com.kvs.crm.routing.RoutingFixtures;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -17,9 +19,14 @@ import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
+import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -45,6 +52,7 @@ class DomainIT {
     @Autowired JdbcTemplate jdbc;
     @Autowired DomainDirectory directory;
     @Autowired AuthService auth;
+    @Autowired ObjectMapper json;
     @MockBean RecoveryCodeSender sender;
 
     @BeforeEach
@@ -132,6 +140,54 @@ class DomainIT {
                 .andReturn().getResponse().getStatus()).isEqualTo(403);
     }
 
+    /** The mobile app has one address for every tenant, the platform host (docs/plans/32-mobile-app.md, §5.1) */
+    @Test
+    void theMobileAppWorksOnThePlatformHostAndTheTenantsDomainButNotOnAnotherTenants() throws Exception {
+        String otherTenant = "beta.localhost";
+        assertThat(jdbc.queryForObject("SELECT tenant_id FROM common.tenant_domain WHERE domain = ? AND status = 'ACTIVE'", String.class, otherTenant))
+                .isNotEqualTo(TENANT);
+        String signIn = "{\"identifier\":\"manager@acme.example.test\",\"password\":\"" + PASSWORD + "\",\"platform\":\"ANDROID\"}";
+        try {
+            for (String home : List.of(PLATFORM, PRIMARY)) {
+                MvcResult session = mobile("login", signIn, home);
+                assertThat(session.getResponse().getStatus()).as(home).isEqualTo(200);
+                MockHttpServletRequestBuilder me = get("/api/v1/auth/me").header("Authorization", "Bearer " + field(session, "accessToken"));
+                assertThat(mvc.perform(me.with(host(PLATFORM))).andReturn().getResponse().getStatus()).isEqualTo(200);
+                assertThat(mvc.perform(me.with(host(PRIMARY))).andReturn().getResponse().getStatus()).isEqualTo(200);
+
+                String refresh = "{\"refreshToken\":\"" + field(session, "refreshToken") + "\"}";
+                refused(mobile("login", signIn, otherTenant), "wrong_domain");
+                refused(mobile("refresh", refresh, otherTenant), "wrong_domain");
+                refused(mvc.perform(me.with(host(otherTenant))).andReturn(), "wrong_domain");
+                String unknown = "nowhere.example.test";
+                refused(mobile("login", signIn, unknown), "unknown_host");
+                refused(mobile("refresh", refresh, unknown), "unknown_host");
+                refused(mvc.perform(me.with(host(unknown))).andReturn(), "unknown_host");
+                // The refusal used nothing up: at home the same refresh token still works
+                assertThat(mobile("refresh", refresh, home).getResponse().getStatus()).as(home).isEqualTo(200);
+            }
+
+            MvcResult wrongPassword = mobile("login", signIn.replace(PASSWORD, "not-it"), otherTenant);
+            assertThat(wrongPassword.getResponse().getStatus()).isEqualTo(401);
+            assertThat(wrongPassword.getResponse().getContentAsString()).doesNotContain(PRIMARY);
+        } finally {
+            jdbc.update("DELETE FROM common.mobile_session");
+        }
+    }
+
+    private MvcResult mobile(String call, String body, String hostName) throws Exception {
+        return mvc.perform(post("/api/v1/auth/mobile/" + call).contentType("application/json").content(body).with(host(hostName))).andReturn();
+    }
+
+    private String field(MvcResult result, String name) throws Exception {
+        return json.readTree(result.getResponse().getContentAsString()).path(name).asText();
+    }
+
+    private static void refused(MvcResult result, String code) throws Exception {
+        assertThat(result.getResponse().getStatus()).isEqualTo(403);
+        assertThat(result.getResponse().getContentAsString()).contains("\"" + code + "\"");
+    }
+
     @Test
     void recoveryOnAnotherHostSendsNoCodeAndOnItsOwnDomainDoes() throws Exception {
         UUID manager = jdbc.queryForObject("SELECT id FROM common.users WHERE email = ?", UUID.class, "manager@acme.example.test");
@@ -147,6 +203,47 @@ class DomainIT {
         mvc.perform(post(path).contentType("application/json").content(body).with(host(PRIMARY))).andExpect(status().isAccepted());
         assertThat(recoveryCodes(manager)).isEqualTo(1);
         jdbc.update("DELETE FROM common.password_recovery WHERE user_id = ?", manager);
+    }
+
+    /** The app has one address, the platform host, also for a tenant with its own domain: it says which platform it is, as at sign-in */
+    @Test
+    void recoveryFromTheMobileAppWorksOnThePlatformHostButNotOnAnotherTenants() throws Exception {
+        UUID manager = jdbc.queryForObject("SELECT id FROM common.users WHERE email = ?", UUID.class, "manager@acme.example.test");
+        jdbc.update("DELETE FROM common.password_recovery WHERE user_id = ?", manager);
+        String request = "/api/v1/auth/password-recovery/request";
+        String confirm = "/api/v1/auth/password-recovery/confirm";
+        String who = "{\"identifier\":\"manager@acme.example.test\"";
+        try {
+            for (String refused : List.of("beta.localhost", "nowhere.example.test")) {
+                mvc.perform(post(request).contentType("application/json").content(who + ",\"platform\":\"ANDROID\"}").with(host(refused)))
+                        .andExpect(status().isAccepted());
+            }
+            mvc.perform(post(request).contentType("application/json").content(who + ",\"platform\":\"WEB\"}").with(host(PLATFORM)))
+                    .andExpect(status().isAccepted());
+            assertThat(recoveryCodes(manager)).isZero();
+
+            mvc.perform(post(request).contentType("application/json").content(who + ",\"platform\":\"IOS\"}").with(host(PLATFORM)))
+                    .andExpect(status().isAccepted());
+            assertThat(recoveryCodes(manager)).isEqualTo(1);
+            ArgumentCaptor<String> code = ArgumentCaptor.forClass(String.class);
+            verify(sender, timeout(5000)).send(eq(TENANT), anyString(), code.capture());
+
+            // The password in use as the new one: "same_password" comes only after the code was accepted, and nothing changes
+            String body = who + ",\"otp\":\"" + code.getValue() + "\",\"newPassword\":\"" + PASSWORD + "\"";
+            assertThat(errorOf(mvc.perform(post(confirm).contentType("application/json").content(body + "}").with(host(PLATFORM))).andReturn()))
+                    .isEqualTo("invalid_code");
+            assertThat(errorOf(mvc.perform(post(confirm).contentType("application/json").content(body + ",\"platform\":\"ANDROID\"}")
+                    .with(host("beta.localhost"))).andReturn())).isEqualTo("invalid_code");
+            assertThat(errorOf(mvc.perform(post(confirm).contentType("application/json").content(body + ",\"platform\":\"ANDROID\"}")
+                    .with(host(PLATFORM))).andReturn())).isEqualTo("same_password");
+        } finally {
+            jdbc.update("DELETE FROM common.password_recovery WHERE user_id = ?", manager);
+        }
+    }
+
+    private String errorOf(MvcResult result) throws Exception {
+        assertThat(result.getResponse().getStatus()).isEqualTo(400);
+        return field(result, "error");
     }
 
     private int recoveryCodes(UUID user) {

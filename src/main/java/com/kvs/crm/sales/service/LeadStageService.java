@@ -151,7 +151,17 @@ public class LeadStageService {
      */
     @Transactional
     public void setOrder(UserRef caller, UUID dealId, Integer quantity, String size, String deliveryAddress, Instant now) {
+        setOrder(caller, dealId, quantity, size, deliveryAddress, null, now);
+    }
+
+    /** As above. A version that is not the lead's is refused, as in patch; null is not checked. */
+    @Transactional
+    public void setOrder(UserRef caller, UUID dealId, Integer quantity, String size, String deliveryAddress, Integer version, Instant now) {
         access.requireView(caller, dealId);
+        // The row lock keeps the version as it was read until the update
+        if (version != null && !version.equals(jdbc.queryForObject("SELECT version FROM deals WHERE id = ? FOR UPDATE", Integer.class, dealId))) {
+            throw ApiException.conflict("version_conflict", "The lead changed since you opened it. Reload and try again.");
+        }
         leadTypes.requireBuy();
         if (quantity != null && (quantity < 1 || quantity > 9999)) {
             throw ApiException.badRequest("quantity_range", "The quantity is 1 to 9999.");

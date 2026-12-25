@@ -2,6 +2,8 @@ package com.kvs.crm.domain;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.kvs.crm.auth.mobile.MobilePaths;
+import com.kvs.crm.auth.service.SessionGuard;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -36,7 +38,7 @@ public class HostTenantGuard extends OncePerRequestFilter {
         String uri = request.getRequestURI();
         return rules.mode() == HostRules.Mode.OFF
                 || uri.startsWith("/actuator") || uri.endsWith("/api/v1/auth/tls-allowed") || uri.contains("/api/v1/public/webhooks/")
-                || uri.endsWith("/api/v1/auth/login") || uri.contains("/api/v1/auth/password-recovery/")
+                || uri.endsWith("/api/v1/auth/login") || uri.contains("/api/v1/auth/password-recovery/") || MobilePaths.isPublic(request)
                 || uri.endsWith("/api/v1/auth/branding") || uri.contains("/api/v1/auth/branding/");
     }
 
@@ -51,7 +53,8 @@ public class HostTenantGuard extends OncePerRequestFilter {
         }
         String tenant = tenantClaim(header.substring(7).trim());
         String host = request.getServerName();
-        HostRules.Check check = rules.check(host, tenant);
+        // SessionGuard has marked the mobile app's tokens: the platform host serves them for every tenant
+        HostRules.Check check = rules.check(host, tenant, SessionGuard.mobileSession(request) != null);
         if (rules.refuses(check, host, tenant)) {
             if (check.verdict() == HostRules.Verdict.WRONG_DOMAIN) {
                 refuse(response, 403, "wrong_domain", "Sign in at " + check.address() + " to use this account.");

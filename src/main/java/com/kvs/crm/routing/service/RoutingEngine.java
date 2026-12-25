@@ -94,6 +94,17 @@ public class RoutingEngine {
                 .orElseGet(() -> queue(lead, snapshot, now));
     }
 
+    /**
+     * Starts the first-reply deadline of a lead again when somebody gets it outside the engine (a manager's assignment, an answered
+     * call). The old one may have passed in the queue, and the next tick would take the lead away again. A lead without a deadline
+     * (never routed, escalated, or answered) gets none here, so the tick leaves it with the person a manager chose.
+     */
+    public void restartSla(UUID dealId, Instant now) {
+        jdbc.update("UPDATE lead_routing SET sla_due_at = ? WHERE deal_id = ? AND sla_due_at IS NOT NULL "
+                        + "AND EXISTS (SELECT 1 FROM deals d WHERE d.id = lead_routing.deal_id AND d.first_response_at IS NULL)",
+                Timestamp.from(hours.slaDeadline(now)), dealId);
+    }
+
     /** Stops the first-reply clock, once a rep has answered */
     public void stopSla(UUID dealId) {
         jdbc.update("UPDATE lead_routing SET sla_due_at = NULL WHERE deal_id = ?", dealId);

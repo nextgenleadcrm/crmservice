@@ -62,12 +62,20 @@ public class HostRules {
 
     /** Whether {@code host} may serve {@code tenantId}. A null tenant is never allowed on a tenant domain. */
     public Check check(String host, String tenantId) {
+        return check(host, tenantId, false);
+    }
+
+    /**
+     * As above, for a session of the mobile app when {@code mobile} is true. The app has one address, the platform host, so
+     * that host serves it for every tenant, also one with its own domain (docs/plans/32-mobile-app.md, §5.1).
+     */
+    public Check check(String host, String tenantId, boolean mobile) {
         String name = DomainDirectory.normalise(host);
         if (name == null) {
             return new Check(Verdict.UNKNOWN_HOST, null);
         }
         if (name.equals(platformHost())) {
-            if (tenantId == null || !domains.hasActiveDomain(tenantId)) {
+            if (mobile || tenantId == null || !domains.hasActiveDomain(tenantId)) {
                 return new Check(Verdict.OK, null);
             }
             return new Check(Verdict.WRONG_DOMAIN, urls.appOrigin(tenantId));

@@ -13,8 +13,11 @@ import com.kvs.crm.channel.service.TemplateService;
 import com.kvs.crm.contact.entity.Contact;
 import com.kvs.crm.contact.service.ContactService;
 import com.kvs.crm.inbox.entity.Conversation;
+import com.kvs.crm.auth.mobile.MobileSessions;
 import com.kvs.crm.notification.service.LiveEvent;
+import com.kvs.crm.notification.service.LiveHub;
 import com.kvs.crm.routing.service.RoutingEngine;
+import com.kvs.crm.routing.service.RoutingTick;
 import com.kvs.crm.sales.service.LeadBranch;
 import com.kvs.crm.sales.service.LeadService;
 import com.kvs.crm.web.ApiException;
@@ -62,12 +65,17 @@ public class WhatsAppCallService {
     private final com.kvs.crm.channel.service.SendingNumber sendingNumber;
     private final com.kvs.crm.channel.service.TemplateService templates;
     private final TemplateBindings bindings;
+    private final LiveHub hub;
+    private final MobileSessions mobileSessions;
 
     public WhatsAppCallService(JdbcTemplate jdbc, ContactService contacts, ConversationService conversations, LeadService leads,
                                LeadBranch leadBranch, RoutingEngine routing, MetaGraph meta, ChannelSettings settings,
                                ApplicationEventPublisher events, Clock clock,
                                com.kvs.crm.channel.service.ContactMessenger messenger, com.kvs.crm.channel.service.SendingNumber sendingNumber,
-                               com.kvs.crm.channel.service.TemplateService templates, TemplateBindings bindings) {
+                               com.kvs.crm.channel.service.TemplateService templates, TemplateBindings bindings,
+                               LiveHub hub, MobileSessions mobileSessions) {
+        this.hub = hub;
+        this.mobileSessions = mobileSessions;
         this.messenger = messenger;
         this.sendingNumber = sendingNumber;
         this.templates = templates;
@@ -535,15 +543,18 @@ public class WhatsAppCallService {
     // ===== Who rings =====
 
     /**
-     * The people a call rings for: the lead's owner when online, else every online rep of the lead's branch; managers always.
-     * The same people hear when it is taken or ends, so their ringing stops.
+     * The people a call rings for: the lead's owner alone when they are online and can hear it, else every online rep of the
+     * lead's branch too; managers always. The same people hear when it is taken or ends, so their ringing stops: with {@code stops}
+     * an owner who uses the mobile app is never alone, since they may have opened the web app after the ringing began.
      */
-    Set<UUID> ringFor(UUID dealId) {
+    Set<UUID> ringFor(UUID dealId, boolean stops) {
         Set<UUID> reps = new LinkedHashSet<>();
         UUID owner = owner(dealId);
-        if (owner != null && online(owner)) {
+        boolean online = owner != null && online(owner);
+        if (online) {
             reps.add(owner);
-        } else {
+        }
+        if (!online || !hearsAlone(owner, stops)) {
             reps.addAll(jdbc.queryForList("SELECT u.id FROM common.users u JOIN rep_profile p ON p.user_id = u.id "
                     + "JOIN user_branch ub ON ub.user_id = u.id JOIN deals d ON d.branch_id = ub.branch_id "
                     + "WHERE d.id = ? AND u.role = 'REP' AND u.active AND p.status = 'ONLINE' ORDER BY u.id", UUID.class, dealId));
@@ -553,7 +564,7 @@ public class WhatsAppCallService {
 
     private void ring(UUID dealId, String type, Map<String, Object> data) {
         String tenant = tenant();
-        for (UUID rep : ringFor(dealId)) {
+        for (UUID rep : ringFor(dealId, !"call.incoming".equals(type))) {
             events.publishEvent(LiveEvent.toRep(tenant, rep, type, data));
         }
         events.publishEvent(LiveEvent.toManagers(tenant, type, data));
@@ -578,6 +589,7 @@ public class WhatsAppCallService {
         jdbc.update("UPDATE conversations SET assigned_agent_id = ?, updated_at = ? WHERE id = (SELECT conversation_id FROM deals WHERE id = ?)",
                 to, at, dealId);
         jdbc.update("UPDATE lead_routing SET assigned_at = ?, queued_at = NULL WHERE deal_id = ?", at, dealId);
+        routing.restartSla(dealId, now);
         jdbc.update("INSERT INTO assignment (tenant_id, deal_id, from_user_id, to_user_id, reason, note, created_at) "
                 + "VALUES (?, ?, NULL, ?, 'CALL_ANSWERED', 'Answered the WhatsApp call', ?)", tenant(), dealId, to, at);
         events.publishEvent(LiveEvent.toRep(tenant(), to, "lead.assigned", Map.of("dealId", dealId)));
@@ -602,6 +614,21 @@ public class WhatsAppCallService {
     private boolean online(UUID userId) {
         return Boolean.TRUE.equals(jdbc.queryForObject(
                 "SELECT EXISTS (SELECT 1 FROM rep_profile WHERE user_id = ? AND status = 'ONLINE')", Boolean.class, userId));
+    }
+
+    /**
+     * Whether an online owner may be the only rep a call rings for. The mobile app makes a rep ONLINE for leads, but a WhatsApp call
+     * rings only in the web app (plan 32, §8): an owner who uses the app must have the web app open too. One whom the app keeps
+     * available while it is closed (available_until, §5.2) must also have been active a moment ago. An owner who has only ever used
+     * the web app is asked nothing more than to be ONLINE.
+     */
+    private boolean hearsAlone(UUID owner, boolean stops) {
+        if (mobileSessions.usesApp(tenant(), owner) && (stops || !hub.hasWebStream(tenant(), owner))) {
+            return false;
+        }
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM rep_profile WHERE user_id = ? "
+                        + "AND (available_until IS NULL OR last_seen_at >= ?))",
+                Boolean.class, owner, Timestamp.from(clock.instant().minus(RoutingTick.PRESENCE_TIMEOUT))));
     }
 
     private String token(String phoneNumberId) {

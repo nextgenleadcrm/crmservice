@@ -59,6 +59,18 @@ class LiveHubTest {
     }
 
     @Test
+    void onlyABrowsersStreamIsAWebStream() {
+        hub.subscribe(TENANT_A, RAVI, false, false);
+        hub.subscribe(TENANT_B, MEENA, false, true);
+        assertThat(hub.hasWebStream(TENANT_A, RAVI)).as("only the mobile app is open").isFalse();
+        assertThat(hub.hasWebStream(TENANT_A, MEENA)).as("another tenant's").isFalse();
+        assertThat(hub.matching(LiveEvent.toRep(TENANT_A, RAVI, "lead.message", Map.of()))).as("the app gets its events").hasSize(1);
+
+        hub.subscribe(TENANT_A, RAVI, false, true);
+        assertThat(hub.hasWebStream(TENANT_A, RAVI)).isTrue();
+    }
+
+    @Test
     void subscribingAddsAStream() {
         var before = hub.subscriberCount();
         hub.subscribe(TENANT_A, RAVI, false);

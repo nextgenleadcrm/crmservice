@@ -1,8 +1,11 @@
 package com.kvs.crm.auth.controller;
 
+import com.kvs.crm.auth.mobile.MobileAuthService;
 import com.kvs.crm.auth.service.AuthService;
 import com.kvs.crm.auth.service.PasswordRecoveryService;
+import com.kvs.crm.auth.service.SessionGuard;
 import com.kvs.crm.auth.service.UserDirectory.UserRef;
+import com.kvs.crm.web.ApiException;
 import com.kvs.crm.web.CurrentUser;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.ResponseEntity;
@@ -23,10 +26,11 @@ public class AuthController {
     public record LoginRequest(String email, String password) {
     }
 
-    public record RecoveryRequest(String identifier) {
+    /** platform is ANDROID or IOS from the mobile app, which has one address for every tenant. The web app leaves it out. */
+    public record RecoveryRequest(String identifier, String platform) {
     }
 
-    public record RecoveryConfirm(String identifier, String otp, String newPassword) {
+    public record RecoveryConfirm(String identifier, String otp, String newPassword, String platform) {
     }
 
     private final AuthService auth;
@@ -46,7 +50,8 @@ public class AuthController {
     @PostMapping("/password-recovery/request")
     public ResponseEntity<Map<String, String>> requestRecoveryCode(@RequestBody(required = false) RecoveryRequest body,
                                                                    HttpServletRequest request) {
-        recovery.request(body == null ? null : body.identifier(), request.getServerName());
+        recovery.request(body == null ? null : body.identifier(), request.getServerName(),
+                body != null && MobileAuthService.isApp(body.platform()));
         return ResponseEntity.accepted().body(Map.of("message", PasswordRecoveryService.REQUEST_ANSWER));
     }
 
@@ -57,7 +62,8 @@ public class AuthController {
         if (body == null) {
             return ResponseEntity.badRequest().build();
         }
-        recovery.confirm(body.identifier(), body.otp(), body.newPassword(), request.getServerName());
+        recovery.confirm(body.identifier(), body.otp(), body.newPassword(), request.getServerName(),
+                MobileAuthService.isApp(body.platform()));
         return ResponseEntity.noContent().build();
     }
 
@@ -76,8 +82,12 @@ public class AuthController {
 
     /** A fresh token while the user is active, so the web app keeps the session during the day */
     @PostMapping("/refresh")
-    public ResponseEntity<Object> refresh(Principal principal) {
+    public ResponseEntity<Object> refresh(Principal principal, HttpServletRequest request) {
         UserRef caller = currentUser.require(principal);
+        if (SessionGuard.mobileSession(request) != null) {
+            // A web token would outlive the phone's session: the app renews its own with its refresh token
+            throw ApiException.badRequest("mobile_session", "The mobile app renews its session at /auth/mobile/refresh");
+        }
         AuthService.Session session = auth.refresh(caller);
         return ResponseEntity.ok(Map.of(
                 "accessToken", session.accessToken(),

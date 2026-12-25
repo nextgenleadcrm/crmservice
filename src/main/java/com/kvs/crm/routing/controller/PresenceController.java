@@ -1,7 +1,13 @@
 package com.kvs.crm.routing.controller;
 
+import com.kvs.crm.auth.service.SessionGuard;
 import com.kvs.crm.auth.service.UserDirectory;
+import com.kvs.crm.auth.service.UserDirectory.UserRef;
 import com.kvs.crm.routing.service.PresenceService;
+import com.kvs.crm.routing.service.RepAvailability;
+import com.kvs.crm.web.ApiException;
+import com.kvs.crm.web.CurrentUser;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -12,6 +18,8 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.security.Principal;
 import java.time.Clock;
+import java.time.Instant;
+import java.util.HashMap;
 import java.util.Map;
 
 @RestController
@@ -21,14 +29,39 @@ public class PresenceController {
     public record StatusRequest(String status) {
     }
 
+    public record AvailableRequest(Boolean on) {
+    }
+
     private final PresenceService presence;
+    private final RepAvailability availability;
     private final UserDirectory users;
+    private final CurrentUser currentUser;
     private final Clock clock;
 
-    public PresenceController(PresenceService presence, UserDirectory users, Clock clock) {
+    public PresenceController(PresenceService presence, RepAvailability availability, UserDirectory users, CurrentUser currentUser, Clock clock) {
         this.presence = presence;
+        this.availability = availability;
         this.users = users;
+        this.currentUser = currentUser;
         this.clock = clock;
+    }
+
+    /** The mobile app's "Keep getting leads when the app is closed" (docs/plans/32-mobile-app.md, §5.2) */
+    @PutMapping("/available")
+    public Map<String, Object> setAvailable(@RequestBody AvailableRequest body, Principal principal, HttpServletRequest request) {
+        UserRef caller = currentUser.require(principal);
+        if (body.on() == null) {
+            throw ApiException.badRequest("bad_request", "on must be true or false");
+        }
+        Instant until = null;
+        if (body.on()) {
+            until = availability.turnOn(caller, SessionGuard.mobileSession(request), clock.instant());
+        } else {
+            availability.turnOff(caller.id(), clock.instant());
+        }
+        Map<String, Object> out = new HashMap<>(); // Map.of refuses the null
+        out.put("availableUntil", until == null ? null : until.toString());
+        return out;
     }
 
     @PutMapping("/status")

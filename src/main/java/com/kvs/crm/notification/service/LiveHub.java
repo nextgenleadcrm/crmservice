@@ -25,7 +25,8 @@ public class LiveHub {
 
     static final Duration STREAM_TIMEOUT = Duration.ofMinutes(30);
 
-    public record Subscription(String tenant, UUID userId, boolean manager, SseEmitter emitter) {
+    /** web: a browser reads the stream, not the mobile app */
+    public record Subscription(String tenant, UUID userId, boolean manager, boolean web, SseEmitter emitter) {
     }
 
     private final CopyOnWriteArrayList<Subscription> subscriptions = new CopyOnWriteArrayList<>();
@@ -36,8 +37,12 @@ public class LiveHub {
     }
 
     public SseEmitter subscribe(String tenant, UUID userId, boolean manager) {
+        return subscribe(tenant, userId, manager, true);
+    }
+
+    public SseEmitter subscribe(String tenant, UUID userId, boolean manager, boolean web) {
         SseEmitter emitter = new SseEmitter(STREAM_TIMEOUT.toMillis());
-        Subscription sub = new Subscription(tenant, userId, manager, emitter);
+        Subscription sub = new Subscription(tenant, userId, manager, web, emitter);
         subscriptions.add(sub);
         Runnable drop = () -> subscriptions.remove(sub);
         emitter.onCompletion(drop);
@@ -64,6 +69,11 @@ public class LiveHub {
                 .filter(s -> s.tenant().equals(event.tenant()))
                 .filter(s -> (event.userId() != null && event.userId().equals(s.userId())) || (event.managers() && s.manager()))
                 .toList();
+    }
+
+    /** Whether the user has the web app open. Only there does a WhatsApp call ring. */
+    public boolean hasWebStream(String tenant, UUID userId) {
+        return subscriptions.stream().anyMatch(s -> s.web() && s.tenant().equals(tenant) && s.userId().equals(userId));
     }
 
     public int subscriberCount() {

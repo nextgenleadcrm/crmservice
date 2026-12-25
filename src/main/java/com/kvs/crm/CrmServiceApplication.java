@@ -11,6 +11,8 @@ import org.springframework.context.annotation.FilterType;
 @org.springframework.scheduling.annotation.EnableScheduling
 @org.springframework.boot.context.properties.EnableConfigurationProperties({
         com.kvs.crm.ai.provider.AiProperties.class,
+        com.kvs.crm.auth.mobile.MobileAppProperties.class,
+        com.kvs.crm.notification.push.PushProperties.class,
         com.kvs.crm.channel.service.WhatsAppApiProperties.class,
         com.kvs.crm.channel.service.MetaPlatformApp.class})
 @ComponentScan(

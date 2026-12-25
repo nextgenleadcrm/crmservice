@@ -97,6 +97,11 @@ jobs:
           sed $TENANT_SED -e 's/__TENANT_NAME__/Raghavan Naturopathy/g' .github/ci-db/02_common_data.sql | psql -h localhost -U postgres -d wacrm_test -v ON_ERROR_STOP=1
           sed $TENANT_SED -e 's/__TENANT_NAME__/Raghavan Naturopathy/g' .github/ci-db/03_tenant_schema.sql | psql -h localhost -U postgres -d wacrm_test -v ON_ERROR_STOP=1
           sed $TENANT_SED -e 's/__TENANT_NAME__/Raghavan Naturopathy/g' .github/ci-db/04_tenant_data_dev.sql | psql -h localhost -U postgres -d wacrm_test -v ON_ERROR_STOP=1
+          # The second dev tenant, beta: the tests that nothing crosses between tenants sign in its users (MobileSessionIT, PushIT)
+          BETA_SED="-e s/__TENANT_SCHEMA__/betadata/g -e s/__TENANT_ID__/0d9c2f7e-3b1a-4e55-8a60-5c2b7f1e9a01/g"
+          sed $BETA_SED -e 's/__TENANT_NAME__/Beta Clinic/g' .github/ci-db/02_common_data.sql | psql -h localhost -U postgres -d wacrm_test -v ON_ERROR_STOP=1
+          sed $BETA_SED -e 's/__TENANT_NAME__/Beta Clinic/g' .github/ci-db/03_tenant_schema.sql | psql -h localhost -U postgres -d wacrm_test -v ON_ERROR_STOP=1
+          sed $BETA_SED -e 's/__TENANT_NAME__/Beta Clinic/g' .github/ci-db/04b_tenant_data_dev_beta.sql | psql -h localhost -U postgres -d wacrm_test -v ON_ERROR_STOP=1
           psql -h localhost -U postgres -d wacrm_test -v ON_ERROR_STOP=1 -c "ALTER DATABASE wacrm_test SET search_path TO common;"
           # TenantRegistryIT and TwoTenantIsolationIT build a second tenant schema from ../database/master/03_tenant_schema.sql,
           # a path that exists on a developer machine (the crm repo is the parent folder) but not in this checkout

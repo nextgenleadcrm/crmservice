@@ -47,7 +47,7 @@ public final class RoutingFixtures {
         jdbc.execute("DELETE FROM " + SCHEMA + ".deals");
         jdbc.execute("DELETE FROM " + SCHEMA + ".conversations");
         jdbc.execute("DELETE FROM " + SCHEMA + ".contacts");
-        jdbc.execute("UPDATE " + SCHEMA + ".rep_profile SET status = 'OFFLINE', last_assigned_at = NULL");
+        jdbc.execute("UPDATE " + SCHEMA + ".rep_profile SET status = 'OFFLINE', last_assigned_at = NULL, available_until = NULL");
         jdbc.update("UPDATE " + SCHEMA + ".rep_profile SET status = 'ONLINE', last_assigned_at = NULL, "
                 + "max_active_leads = 30, max_new_per_hour = 8, weight = 1.00 "
                 + "WHERE user_id IN (?, ?, ?, ?)", RAVI, MEENA, KIRAN, DIVYA);
