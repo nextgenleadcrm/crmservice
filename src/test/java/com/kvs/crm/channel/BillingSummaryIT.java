@@ -5,6 +5,7 @@ import com.kvs.crm.auth.service.UserDirectory.UserRef;
 import com.kvs.crm.channel.service.BillingSummaryService;
 import com.kvs.crm.channel.service.BillingSummaryService.Summary;
 import com.kvs.crm.channel.service.ChannelSettings;
+import com.kvs.crm.channel.service.MetaCallException;
 import com.kvs.crm.channel.service.SecretCipher;
 import com.kvs.crm.routing.RoutingFixtures;
 import com.kvs.crm.web.ApiException;
@@ -99,6 +100,41 @@ class BillingSummaryIT {
                 .containsExactly("BUSINESS_INITIATED", "USER_INITIATED");
         assertThat(s.cached()).isFalse();
         assertThat(s.days()).isEqualTo(7);
+    }
+
+    @Test
+    void anAccountBilledThroughAPartnerShowsItsCountsWithoutCosts() {
+        costRefused(2388184);
+
+        Summary s = inTenant(() -> billing.summary(admin, 30, true));
+
+        assertThat(s.messages().volume()).isEqualTo(19);
+        assertThat(s.messages().cost()).isNull();
+        assertThat(s.messages().byCategory()).allSatisfy(l -> assertThat(l.cost()).isNull());
+        assertThat(s.calls().count()).isEqualTo(4);
+        assertThat(s.calls().averageSeconds()).isEqualTo(12.0);
+        assertThat(s.calls().cost()).isNull();
+        assertThat(s.calls().byDirection()).allSatisfy(l -> assertThat(l.cost()).isNull());
+    }
+
+    @Test
+    void anyOtherRefusalStaysAnErrorWithMetasExplanation() {
+        costRefused(1234567);
+
+        assertThatThrownBy(() -> inTenant(() -> billing.summary(admin, 90, true)))
+                .isInstanceOfSatisfying(MetaCallException.class, e -> {
+                    assertThat(e.error().code()).isEqualTo(10);
+                    assertThat(e.error().detail()).startsWith("COST is not shown");
+                    assertThat(e.getMessage()).doesNotContain("COST");
+                });
+        assertThat(FakeMeta.calls()).hasSize(1);
+    }
+
+    private static void costRefused(int subcode) {
+        String refused = "{\"error\":{\"message\":\"Application does not have permission for this action\",\"code\":10,\"error_subcode\":" + subcode
+                + ",\"error_user_msg\":\"COST is not shown for businesses who bill through a partner (i.e. BSP).\"}}";
+        FakeMeta.replyWhenAsked("GET", "/v25.0/" + WABA + "/pricing_analytics", "COST", 400, refused);
+        FakeMeta.replyWhenAsked("GET", "/v25.0/" + WABA + "/call_analytics", "COST", 400, refused);
     }
 
     @Test

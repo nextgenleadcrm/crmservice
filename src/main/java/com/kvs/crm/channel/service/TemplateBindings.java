@@ -16,8 +16,8 @@ import java.util.regex.Pattern;
 /**
  * Which approved WhatsApp template each system message uses, for the tenant in context (docs/plans/18-second-tenant.md, B4).
  * A tenant names its templates in its own WhatsApp account, so the name is the tenant's: it is a row of the tenant's
- * template_binding table, set by an admin in Settings. A purpose with no row uses the default, which is the name in
- * application.yml (booking, password recovery) or the built-in one, so a tenant that sets nothing behaves as before.
+ * template_binding table, set by an admin in Settings. The booking messages have no default name: with no row they
+ * go out only as plain text inside the 24-hour window. The others use crm.password-recovery.template or the built-in name.
  */
 @Service
 public class TemplateBindings {
@@ -32,8 +32,9 @@ public class TemplateBindings {
     }
 
     /**
-     * One row of the Settings card. status says what the tenant's own template list knows about the bound name: APPROVED, a
-     * Meta review state, or NOT_FOUND (no template of that name, press Sync with Meta).
+     * One row of the Settings card. status says what the template list knows about the bound name on the WhatsApp account of
+     * the tenant's default number: APPROVED, a Meta review state, or NOT_FOUND (no template of that name there). NOT_SET when no name is
+     * chosen and the message has no default; name is null then.
      */
     public record Binding(String purpose, String defaultName, String name, boolean custom, String status) {
     }
@@ -43,26 +44,19 @@ public class TemplateBindings {
 
     private final JdbcTemplate jdbc;
     private final LeadAccess access;
+    /** The booking messages have none: the tenant chooses their templates */
     private final Map<Purpose, String> defaults = new EnumMap<>(Purpose.class);
 
     public TemplateBindings(JdbcTemplate jdbc, LeadAccess access,
-                            @Value("${crm.booking.templates.confirmation:rn_appointment_confirmed}") String confirmation,
-                            @Value("${crm.booking.templates.rescheduled:rn_appointment_rescheduled}") String rescheduled,
-                            @Value("${crm.booking.templates.reminder:appointment_reminder}") String reminder,
-                            @Value("${crm.booking.templates.cancelled:appointment_cancelled}") String cancelled,
                             @Value("${crm.password-recovery.template:verify_password_recovery}") String recovery) {
         this.jdbc = jdbc;
         this.access = access;
-        defaults.put(Purpose.BOOKING_CONFIRMATION, confirmation);
-        defaults.put(Purpose.BOOKING_RESCHEDULED, rescheduled);
-        defaults.put(Purpose.BOOKING_REMINDER, reminder);
-        defaults.put(Purpose.BOOKING_CANCELLED, cancelled);
         defaults.put(Purpose.PASSWORD_RECOVERY, recovery);
         defaults.put(Purpose.CALL_CONSENT_HI, "call_consent_hi");
         defaults.put(Purpose.MISSED_CALL_CALLBACK, "missed_call_callback");
     }
 
-    /** The template name for this message: the tenant's own binding, else the default. Must run in the tenant's context. */
+    /** The template name for this message: the tenant's own binding, else the default, else null. Must run in the tenant's context. */
     public String name(Purpose purpose) {
         List<String> bound = jdbc.queryForList("SELECT template_name FROM template_binding WHERE purpose = ?", String.class, purpose.name());
         return bound.isEmpty() ? defaults.get(purpose) : bound.get(0);
@@ -74,7 +68,7 @@ public class TemplateBindings {
         List<Binding> out = new ArrayList<>();
         for (Purpose purpose : Purpose.values()) {
             String name = name(purpose);
-            out.add(new Binding(purpose.name(), defaults.get(purpose), name, !name.equals(defaults.get(purpose)), status(name)));
+            out.add(new Binding(purpose.name(), defaults.get(purpose), name, custom(purpose, name), status(name)));
         }
         return out;
     }
@@ -103,7 +97,11 @@ public class TemplateBindings {
         jdbc.update("INSERT INTO settings_audit (area, action, fields, outcome, changed_by) VALUES (?, ?, ?::text[], 'ok', ?)",
                 AREA, reset ? "reset" : "saved", "{" + purpose.name() + "}", caller.id());
         String now = name(purpose);
-        return new Binding(purpose.name(), defaults.get(purpose), now, !now.equals(defaults.get(purpose)), status(now));
+        return new Binding(purpose.name(), defaults.get(purpose), now, custom(purpose, now), status(now));
+    }
+
+    private boolean custom(Purpose purpose, String name) {
+        return name != null && !name.equals(defaults.get(purpose));
     }
 
     private static Purpose parse(String purposeName) {
@@ -114,8 +112,16 @@ public class TemplateBindings {
         }
     }
 
+    /**
+     * Templates belong to one WhatsApp Business Account, so only the default number's account counts (the one new templates are
+     * made on). The list may still hold templates of an account connected before; those can't be sent from this number.
+     */
     private String status(String name) {
-        List<String> states = jdbc.queryForList("SELECT status FROM whatsapp_template WHERE name = ?", String.class, name);
+        if (name == null) {
+            return "NOT_SET";
+        }
+        List<String> states = jdbc.queryForList("SELECT status FROM whatsapp_template WHERE name = ? AND waba_id = "
+                + "(SELECT waba_id FROM whatsapp_config ORDER BY is_default DESC, phone_number_id LIMIT 1)", String.class, name);
         if (states.isEmpty()) {
             return "NOT_FOUND";
         }

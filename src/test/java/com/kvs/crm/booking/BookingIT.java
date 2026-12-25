@@ -786,6 +786,28 @@ class BookingIT {
     }
 
     @Test
+    void withNoTemplateChosenTheMessageIsTextInsideTheWindowAndReportedOutsideIt() {
+        tenantNumber(jdbc, "1000000000000001", true);
+        jdbc.update("DELETE FROM " + SCHEMA + ".template_binding");
+        when(whatsapp.sendText(any(), any(), any())).thenReturn("wamid.NONAME1");
+        UUID inside = contact(jdbc, nextPhone(), null);
+        UUID insideLead = lead(jdbc, inside, null);
+        conversationFor(inside, NOW.minus(Duration.ofMinutes(30)));
+        UUID outside = contact(jdbc, nextPhone(), null);
+        UUID outsideLead = lead(jdbc, outside, null);
+        conversationFor(outside, NOW.minus(Duration.ofHours(30)));
+
+        UUID told = as(() -> appointments.book(MANAGER_USER, new BookRequest(insideLead, doctor, at(8, 11, 0), null, true)));
+        UUID notTold = as(() -> appointments.book(MANAGER_USER, new BookRequest(outsideLead, doctor, at(8, 12, 0), null, true)));
+
+        assertThat(eventTypes(told)).doesNotContain("NOTIFY_FAILED");
+        verify(whatsapp, never()).sendTemplate(any(), any(), any(), any(), any());
+        assertThat(jdbc.queryForObject("SELECT string_agg(coalesce(note, ''), ' ') FROM " + SCHEMA
+                + ".appointment_event WHERE appointment_id = ? AND type = 'NOTIFY_FAILED'", String.class, notTold))
+                .contains("confirmation message: no template is chosen");
+    }
+
+    @Test
     void aBoundNameThatIsNotApprovedInTheAccountIsReportedNotSent() {
         asRun(() -> bindings.save(admin(), "BOOKING_CONFIRMATION", "not_in_this_account"));
         UUID contact = contact(jdbc, nextPhone(), null);
@@ -806,6 +828,11 @@ class BookingIT {
      */
     private void approvedBookingTemplates() {
         jdbc.update("DELETE FROM " + SCHEMA + ".whatsapp_template");
+        jdbc.update("DELETE FROM " + SCHEMA + ".template_binding");
+        jdbc.update("INSERT INTO " + SCHEMA + ".template_binding (purpose, template_name, updated_by) VALUES "
+                + "('BOOKING_CONFIRMATION', 'rn_appointment_confirmed', ?), ('BOOKING_RESCHEDULED', 'rn_appointment_rescheduled', ?), "
+                + "('BOOKING_REMINDER', 'appointment_reminder', ?), ('BOOKING_CANCELLED', 'appointment_cancelled', ?)",
+                MANAGER, MANAGER, MANAGER, MANAGER);
         approvedTemplate("rn_appointment_confirmed", "Hi {{1}}, your appointment with {{2}} is booked for {{3}} ({{4}}).",
                 "[{\"index\":1,\"source\":\"CUSTOMER_FIRST_NAME\",\"example\":\"Asha\"},"
                         + "{\"index\":2,\"source\":\"DOCTOR\",\"example\":\"Dr Mehta\"},"

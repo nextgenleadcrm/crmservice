@@ -674,8 +674,8 @@ CREATE TABLE tenant_setting (
 
 -- ===== which WhatsApp template a system message uses (docs/plans/18-second-tenant.md, B4) =====
 -- A tenant's templates have the names it gave them in its own WhatsApp account, so the name each system message uses is the
--- tenant's. A purpose with no row here uses the default name from application.yml (crm.booking.templates.*,
--- crm.password-recovery.template) or the built-in one, so a tenant that sets nothing behaves as before.
+-- tenant's. The booking purposes have no default: with no row, those messages go out only as plain text inside the
+-- 24-hour window. The other purposes with no row use crm.password-recovery.template or the built-in name.
 CREATE TABLE template_binding (
     purpose        text        PRIMARY KEY CHECK (purpose IN ('BOOKING_CONFIRMATION', 'BOOKING_RESCHEDULED', 'BOOKING_REMINDER',
                                                               'BOOKING_CANCELLED', 'PASSWORD_RECOVERY', 'CALL_CONSENT_HI', 'MISSED_CALL_CALLBACK')),

@@ -205,17 +205,26 @@ public class MetaGraph {
 
     // ===== Billing (the WhatsApp Billing tab). Read only: nothing is sent to a customer. =====
 
-    /** Message volume and cost by pricing category, per day, for the account's numbers. Unix seconds for the range. */
-    public JsonNode pricingAnalytics(String step, String token, String wabaId, long start, long end) {
-        return get(step, token, "/{v}/{waba}/pricing_analytics?start={s}&end={e}&granularity=DAILY"
-                + "&metric_types={m}&dimensions={d}", version, wabaId, start, end, "[\"VOLUME\",\"COST\"]", "[\"PRICING_CATEGORY\"]");
+    /**
+     * True when Meta refused only because it does not show costs for this account: "COST is not shown for businesses who bill
+     * through a partner". The same question without COST is answered.
+     */
+    public static boolean costNotShown(MetaError error) {
+        return Integer.valueOf(10).equals(error.code()) && Integer.valueOf(2388184).equals(error.subcode());
     }
 
-    /** Call count, average duration and cost by direction, per day, for the account's numbers. Unix seconds for the range. */
-    public JsonNode callAnalytics(String step, String token, String wabaId, long start, long end) {
+    /** Message volume, and cost if asked, by pricing category, per day, for the account's numbers. Unix seconds for the range. */
+    public JsonNode pricingAnalytics(String step, String token, String wabaId, long start, long end, boolean cost) {
+        return get(step, token, "/{v}/{waba}/pricing_analytics?start={s}&end={e}&granularity=DAILY"
+                + "&metric_types={m}&dimensions={d}", version, wabaId, start, end,
+                cost ? "[\"VOLUME\",\"COST\"]" : "[\"VOLUME\"]", "[\"PRICING_CATEGORY\"]");
+    }
+
+    /** Call count, average duration, and cost if asked, by direction, per day, for the account's numbers. Unix seconds for the range. */
+    public JsonNode callAnalytics(String step, String token, String wabaId, long start, long end, boolean cost) {
         return get(step, token, "/{v}/{waba}/call_analytics?start={s}&end={e}&granularity=DAILY"
                 + "&metric_types={m}&dimensions={d}", version, wabaId, start, end,
-                "[\"COUNT\",\"AVERAGE_DURATION\",\"COST\"]", "[\"DIRECTION\"]");
+                cost ? "[\"COUNT\",\"AVERAGE_DURATION\",\"COST\"]" : "[\"COUNT\",\"AVERAGE_DURATION\"]", "[\"DIRECTION\"]");
     }
 
     // ===== Message templates (plan 14). The WhatsApp Business Account (WABA) owns them. =====
@@ -420,7 +429,8 @@ public class MetaGraph {
                     intOrNull(err.path("code")),
                     intOrNull(err.path("error_subcode")),
                     err.path("fbtrace_id").isTextual() ? err.path("fbtrace_id").asText() : null,
-                    err.path("message").asText("Meta did not give a reason."));
+                    err.path("message").asText("Meta did not give a reason."),
+                    err.path("error_user_msg").asText("").isBlank() ? null : err.path("error_user_msg").asText());
         } catch (Exception e) {
             return new MetaError(step, null, null, null, "Meta returned an answer this service does not understand.");
         }

@@ -233,7 +233,7 @@ public class WhatsAppSettingsController {
         body.put("code", error.code());
         body.put("subcode", error.subcode());
         body.put("fbtraceId", error.fbtraceId());
-        body.put("message", error.message());
+        body.put("message", error.detail() == null ? error.message() : error.message().replaceAll("\\.$", "") + ". " + error.detail());
         return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).body(body);
     }
 

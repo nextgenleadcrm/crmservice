@@ -61,8 +61,14 @@ public class BookingNotifier {
         this.clock = clock;
     }
 
-    /** The approved template name used for this message: the tenant's own binding, else the default. Runs in the tenant's context. */
+    /** What the appointment log calls this message: its template, or the message itself when no template is chosen */
     public String templateName(Use use) {
+        String name = boundName(use);
+        return name == null ? use.name().toLowerCase(java.util.Locale.ROOT) + " message" : name;
+    }
+
+    /** The template name the tenant chose for this message, or null. Runs in the tenant's context. */
+    private String boundName(Use use) {
         return bindings.name(switch (use) {
             case CONFIRMATION -> Purpose.BOOKING_CONFIRMATION;
             case RESCHEDULED -> Purpose.BOOKING_RESCHEDULED;
@@ -82,7 +88,7 @@ public class BookingNotifier {
      * placeholders in it.
      */
     public String failure(Use use, Booking booking) {
-        String name = templateName(use);
+        String name = boundName(use);
         try {
             Instant now = clock.instant();
             // Inside the customer's 24-hour window the message goes as plain text in the tenant's own words and the customer's
@@ -90,6 +96,9 @@ public class BookingNotifier {
             if (insideWindow(booking.contactId())) {
                 messenger.sendTextRecorded(booking.contactId(), windowText(use, booking), now);
                 return null;
+            }
+            if (name == null) {
+                return "no template is chosen for this message in Settings, WhatsApp, Templates";
             }
             // Outside it only the approved template is allowed, from the WhatsApp account of the number this customer is messaged from
             Optional<Template> found = messenger.approvedTemplate(booking.contactId(), name);
