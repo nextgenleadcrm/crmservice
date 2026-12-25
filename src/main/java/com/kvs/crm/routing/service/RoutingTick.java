@@ -27,19 +27,22 @@ public class RoutingTick {
     public static final Duration QUEUE_ALERT_AFTER = Duration.ofMinutes(10);
     public static final Duration PRESENCE_TIMEOUT = Duration.ofMinutes(10);
 
-    private record Breach(UUID dealId, int rerouteCount, UUID owner) {
+    /** ownerWasLate: the owner had the lead before its deadline passed, so it is theirs that was missed */
+    private record Breach(UUID dealId, int rerouteCount, UUID owner, boolean ownerWasLate) {
     }
 
     private final JdbcTemplate jdbc;
     private final RoutingEngine routing;
     private final QueueDrain drain;
+    private final RepAvailability availability;
 
     private final ApplicationEventPublisher events;
 
-    public RoutingTick(JdbcTemplate jdbc, RoutingEngine routing, QueueDrain drain, ApplicationEventPublisher events) {
+    public RoutingTick(JdbcTemplate jdbc, RoutingEngine routing, QueueDrain drain, RepAvailability availability, ApplicationEventPublisher events) {
         this.jdbc = jdbc;
         this.routing = routing;
         this.drain = drain;
+        this.availability = availability;
         this.events = events;
     }
 
@@ -68,12 +71,15 @@ public class RoutingTick {
 
     private void reroute(Instant now) {
         List<Breach> breaches = jdbc.query(
-                "SELECT r.deal_id, r.reroute_count, d.assigned_to FROM lead_routing r JOIN deals d ON d.id = r.deal_id "
+                "SELECT r.deal_id, r.reroute_count, d.assigned_to, r.assigned_at <= r.sla_due_at AS owner_was_late FROM lead_routing r JOIN deals d ON d.id = r.deal_id "
                         + "WHERE r.sla_due_at IS NOT NULL AND r.sla_due_at <= ? AND r.escalated = false "
                         + "AND d.status = 'open' AND d.assigned_to IS NOT NULL",
                 (rs, i) -> new Breach(rs.getObject("deal_id", UUID.class), rs.getInt("reroute_count"),
-                        rs.getObject("assigned_to", UUID.class)),
+                        rs.getObject("assigned_to", UUID.class), rs.getBoolean("owner_was_late")),
                 Timestamp.from(now));
+        // First everyone who loses a lead, then the leads: a rep whose phone is out of reach must not get another one's lead
+        breaches.stream().filter(b -> b.rerouteCount() < MAX_REROUTES && b.ownerWasLate()).map(Breach::owner).distinct()
+                .forEach(owner -> availability.missedLead(owner, now));
         for (Breach b : breaches) {
             if (b.rerouteCount() >= MAX_REROUTES) {
                 escalate(b.dealId(), now);
@@ -102,10 +108,11 @@ public class RoutingTick {
         }
     }
 
-    /** Reps who are ONLINE but have sent no heartbeat for PRESENCE_TIMEOUT go OFFLINE */
+    /** Reps who are ONLINE but have sent no heartbeat for PRESENCE_TIMEOUT go OFFLINE, unless the mobile app keeps them available */
     private void sweepSilentReps(Instant now) {
+        availability.endPassed(now);
         jdbc.update("UPDATE rep_profile SET status = 'OFFLINE', status_changed_at = ? "
-                        + "WHERE status = 'ONLINE' AND COALESCE(last_seen_at, status_changed_at) < ?",
+                        + "WHERE status = 'ONLINE' AND available_until IS NULL AND COALESCE(last_seen_at, status_changed_at) < ?",
                 Timestamp.from(now), Timestamp.from(now.minus(PRESENCE_TIMEOUT)));
     }
 

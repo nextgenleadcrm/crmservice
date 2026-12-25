@@ -15,6 +15,7 @@ import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -36,9 +37,14 @@ public class AuthService {
     public record Session(String accessToken, Instant expiresAt, Map<String, Object> user) {
     }
 
-    private record Account(UUID id, String name, String email, String role, String tenantId, String passwordHash, boolean active,
-                           boolean hasPhoto, boolean mustChange, Instant tempExpires, int tokenVersion, String theme,
-                           String tenantName) {
+    /** An account as read for a sign-in. Its text form is the id only: a name or a password hash must never reach the log. */
+    public record Account(UUID id, String name, String email, String role, String tenantId, String passwordHash, boolean active,
+                          boolean hasPhoto, boolean mustChange, Instant tempExpires, int tokenVersion, String theme,
+                          String tenantName) {
+        @Override
+        public String toString() {
+            return "Account[" + id + "]";
+        }
     }
 
     /** The web app's themes (docs/plans/13-themes.md). "system" follows the device. */
@@ -77,6 +83,14 @@ public class AuthService {
      * §5.4). The check comes after the password, so a wrong password gets the same answer on every address.
      */
     public Session login(String email, String password, String host) {
+        return issue(checkPassword(email, password, host, false));
+    }
+
+    /**
+     * The check behind every sign-in, web or mobile app: the limiter, the password, the temporary password's life and the host.
+     * {@code mobile} is the app, which signs every tenant in on the platform host (docs/plans/32-mobile-app.md, §5.1).
+     */
+    public Account checkPassword(String email, String password, String host, boolean mobile) {
         String key = email == null ? "" : email.trim().toLowerCase();
         if (limiter.isLocked(key, clock.instant())) {
             throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "too_many_attempts", "Too many failed sign-ins. Try again in 15 minutes.");
@@ -97,18 +111,24 @@ public class AuthService {
             throw new ApiException(HttpStatus.UNAUTHORIZED, "temporary_password_expired",
                     "This temporary password has expired. Ask your manager for a new one.");
         }
-        if (host != null) {
-            HostRules.Check check = hostRules.check(host, account.tenantId());
-            if (hostRules.refuses(check, host, account.tenantId())) {
-                if (check.verdict() == HostRules.Verdict.WRONG_DOMAIN) {
-                    throw ApiException.forbidden("wrong_domain", "Sign in at " + check.address() + " to use this account.");
-                }
-                throw new ApiException(HttpStatus.FORBIDDEN, "unknown_host", "This address is not set up for Lead Desk.");
-            }
-        }
+        requireHost(host, account.tenantId(), mobile);
         limiter.clear(key);
         jdbc.update("UPDATE common.users SET last_login_at = now() WHERE id = ?", account.id());
-        return issue(account);
+        return account;
+    }
+
+    /** Refuses an address that may not serve the tenant (docs/plans/25-multi-domain.md, §5.4). A null host is not checked. */
+    public void requireHost(String host, String tenantId, boolean mobile) {
+        if (host == null) {
+            return;
+        }
+        HostRules.Check check = hostRules.check(host, tenantId, mobile);
+        if (hostRules.refuses(check, host, tenantId)) {
+            if (check.verdict() == HostRules.Verdict.WRONG_DOMAIN) {
+                throw ApiException.forbidden("wrong_domain", "Sign in at " + check.address() + " to use this account.");
+            }
+            throw new ApiException(HttpStatus.FORBIDDEN, "unknown_host", "This address is not set up for Lead Desk.");
+        }
     }
 
     /** What forgot-password needs of an account: its id, tenant, the phone's digits (empty when none) and whether it is active */
@@ -160,13 +180,27 @@ public class AuthService {
         jdbc.update("UPDATE common.users SET theme = ? WHERE id = ?", theme, caller.id());
     }
 
+    /** The account as it is now, active or not. Empty when it is gone. */
+    public Optional<Account> account(UUID id) {
+        return Optional.ofNullable(accountById(id));
+    }
+
+    /** An access token of the mobile app: as the web app's, and tied to its session, so ending the session ends the token */
+    public Session issueMobile(Account account, UUID mobileSession) {
+        return issue(account, Map.of("client", "mobile", "sid", mobileSession.toString()));
+    }
+
     private Session issue(Account account) {
+        return issue(account, Map.of());
+    }
+
+    private Session issue(Account account, Map<String, Object> more) {
         Instant expires = clock.instant().plus(TOKEN_TTL);
-        Map<String, Object> claims = Map.of(
-                "userId", account.id().toString(),
-                "tenantId", account.tenantId(),
-                "roles", List.of("ROLE_" + account.role()),
-                "tv", account.tokenVersion());
+        Map<String, Object> claims = new HashMap<>(more);
+        claims.put("userId", account.id().toString());
+        claims.put("tenantId", account.tenantId());
+        claims.put("roles", List.of("ROLE_" + account.role()));
+        claims.put("tv", account.tokenVersion());
         String token = tokens.generateToken(account.email(), claims, TOKEN_TTL.toMillis());
         return new Session(token, expires, profile(account));
     }

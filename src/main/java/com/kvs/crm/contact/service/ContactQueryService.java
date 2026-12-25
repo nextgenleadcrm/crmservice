@@ -205,7 +205,7 @@ public class ContactQueryService {
                 }, args(contactId, me, all)));
 
         contact.put("openLeads", jdbc.query(
-                "SELECT d.id, d.title, d.product, d.channel, d.created_at, s.name AS stage, b.name AS branch_name, "
+                "SELECT d.id, d.title, d.product, d.channel, d.created_at, s.name AS stage, s.code AS stage_code, b.name AS branch_name, "
                         + "d.assigned_to, u.name AS owner_name "
                         + "FROM deals d JOIN pipeline_stages s ON s.id = d.stage_id JOIN branch b ON b.id = d.branch_id "
                         + "LEFT JOIN common.users u ON u.id = d.assigned_to "
@@ -218,6 +218,7 @@ public class ContactQueryService {
                     m.put("channel", rs.getString("channel"));
                     m.put("createdAt", instant(rs, "created_at"));
                     m.put("stage", rs.getString("stage"));
+                    m.put("stageCode", rs.getString("stage_code"));
                     m.put("branchName", rs.getString("branch_name"));
                     m.put("ownerId", rs.getObject("assigned_to", UUID.class));
                     m.put("ownerName", rs.getString("owner_name"));

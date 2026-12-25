@@ -93,14 +93,14 @@ public class LeadController {
         return ResponseEntity.ok(queries.detail(caller, id, clock.instant()));
     }
 
-    /** The details of a product lead. All three fields are written: an empty one clears it. */
-    public record OrderBody(Integer quantity, String size, String deliveryAddress) {
+    /** The details of a product lead. All three fields are written: an empty one clears it. version is optional, as in LeadPatch. */
+    public record OrderBody(Integer quantity, String size, String deliveryAddress, Integer version) {
     }
 
     @PutMapping("/{id}/order")
     public ResponseEntity<Object> order(@PathVariable UUID id, @RequestBody OrderBody body, Principal principal) {
         UserRef caller = currentUser.require(principal);
-        stages.setOrder(caller, id, body.quantity(), body.size(), body.deliveryAddress(), clock.instant());
+        stages.setOrder(caller, id, body.quantity(), body.size(), body.deliveryAddress(), body.version(), clock.instant());
         return ResponseEntity.ok(queries.detail(caller, id, clock.instant()));
     }
 

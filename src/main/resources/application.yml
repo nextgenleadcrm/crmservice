@@ -129,6 +129,18 @@ crm:
     owner-recent-reply-minutes: 30  # a person who wrote this recently is still answering: the agent stays quiet
     # An OpenAI-compatible base URL must be https and must not point inside our own network. True only in tests.
     allow-private-base-url: false
+  # The mobile app (docs/plans/32-mobile-app.md). An app older than min-version shows only "Update the app", with the store link.
+  mobile:
+    scheduler-enabled: true     # the daily delete of old sessions (MobileSessionCleanup)
+    min-version: ${CRM_MOBILE_MIN_VERSION:1.0.0}
+    android-store-url: ${CRM_MOBILE_ANDROID_STORE_URL:}
+    ios-store-url: ${CRM_MOBILE_IOS_STORE_URL:}
+  # Push alerts to the mobile app, through Expo's push service. A blank token means push is off: no job is queued.
+  push:
+    access-token: ${EXPO_PUSH_ACCESS_TOKEN:}
+    base-url: https://exp.host/--/api/v2/push
+    timeout-seconds: 5
+    at-once: 2                   # of the 8 job threads, so a slow Expo can't hold up the replies to customers
   whatsapp-api:
     # Tokens are saved per number in Settings. The base URL changes only in tests (a fake Meta server).
     graph-version: ${WA_GRAPH_VERSION:v25.0}

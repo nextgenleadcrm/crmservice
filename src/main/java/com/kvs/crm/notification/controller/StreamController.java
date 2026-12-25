@@ -1,9 +1,11 @@
 package com.kvs.crm.notification.controller;
 
 import com.kvs.core.tenancy.TenantContext;
+import com.kvs.crm.auth.service.SessionGuard;
 import com.kvs.crm.auth.service.UserDirectory.UserRef;
 import com.kvs.crm.notification.service.LiveHub;
 import com.kvs.crm.web.CurrentUser;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -24,9 +26,9 @@ public class StreamController {
     }
 
     @GetMapping(path = "/api/v1/notifications/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public SseEmitter stream(Principal principal) {
+    public SseEmitter stream(Principal principal, HttpServletRequest request) {
         UserRef caller = currentUser.require(principal);
         String tenant = TenantContext.current().orElseThrow(() -> new IllegalStateException("No tenant in context"));
-        return hub.subscribe(tenant, caller.id(), caller.isManager());
+        return hub.subscribe(tenant, caller.id(), caller.isManager(), SessionGuard.mobileSession(request) == null);
     }
 }

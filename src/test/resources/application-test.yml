@@ -25,6 +25,17 @@ kvs:
 crm:
   # test-only key, used only by the test profile
   encryption-key: Y3JtLXRlc3Qtb25seS1lbmNyeXB0aW9uLWtleS0wMDE=
+  # Push is off whatever the developer's environment holds; the push tests point it at a fake Expo server
+  push:
+    access-token: ""
+    base-url: http://127.0.0.1:1
+  # Never the real Meta: TemplateSyncScheduler has no switch and calls it as soon as a test's service is up. The tests that need an
+  # answer point this at a fake server.
+  whatsapp-api:
+    base-url: http://127.0.0.1:1
+  mobile:
+    # Tests call MobileSessionCleanup.deleteOld themselves
+    scheduler-enabled: false
   # Tests drive the routing tick, the bot timeouts and the outbound calls themselves
   routing:
     scheduler-enabled: false

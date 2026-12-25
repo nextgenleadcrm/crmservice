@@ -353,6 +353,31 @@ class LeadApiIT {
                 .isInstanceOf(ApiException.class).extracting("code").isEqualTo("version_conflict");
     }
 
+    /** PUT /leads/{id}/order with a version answers as PATCH /leads/{id} does; without one, as before */
+    @Test
+    void anOrderWithAStaleVersionIsRefused() {
+        UUID lead = leadOwnedBy(RAVI);
+        int version = version(lead);
+        TenantContext.runAs(TENANT, () -> stages.setOrder(REP_RAVI, lead, 1, "M", null, version, NOW));
+
+        assertThatThrownBy(() -> TenantContext.runAs(TENANT, () -> stages.setOrder(REP_RAVI, lead, 2, "L", null, version, NOW)))
+                .isInstanceOf(ApiException.class).hasMessage("The lead changed since you opened it. Reload and try again.")
+                .extracting("code").isEqualTo("version_conflict");
+        assertThat(jdbc.queryForObject("SELECT size FROM " + SCHEMA + ".deals WHERE id = ?", String.class, lead)).isEqualTo("M");
+
+        TenantContext.runAs(TENANT, () -> stages.setOrder(REP_RAVI, lead, 2, "L", null, version + 1, NOW));
+        TenantContext.runAs(TENANT, () -> stages.setOrder(REP_RAVI, lead, 3, "XL", null, null, NOW));
+        assertThat(version(lead)).isEqualTo(version + 3);
+
+        jdbc.update("UPDATE " + SCHEMA + ".deals SET status = 'won' WHERE id = ?", lead);
+        assertThatThrownBy(() -> TenantContext.runAs(TENANT, () -> stages.setOrder(REP_RAVI, lead, 1, null, null, version + 3, NOW)))
+                .isInstanceOf(ApiException.class).extracting("code").isEqualTo("lead_closed");
+    }
+
+    private int version(UUID lead) {
+        return jdbc.queryForObject("SELECT version FROM " + SCHEMA + ".deals WHERE id = ?", Integer.class, lead);
+    }
+
     @Test
     void managerReassignLogsTheReasonAndTheHistoryShowsBothOwners() {
         UUID lead = leadOwnedBy(RAVI);

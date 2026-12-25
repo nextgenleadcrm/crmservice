@@ -26,10 +26,12 @@ public class ManualAssignService {
     }
 
     private final JdbcTemplate jdbc;
+    private final RoutingEngine routing;
     private final ApplicationEventPublisher events;
 
-    public ManualAssignService(JdbcTemplate jdbc, ApplicationEventPublisher events) {
+    public ManualAssignService(JdbcTemplate jdbc, RoutingEngine routing, ApplicationEventPublisher events) {
         this.jdbc = jdbc;
+        this.routing = routing;
         this.events = events;
     }
 
@@ -66,9 +68,11 @@ public class ManualAssignService {
                 + "WHERE id = (SELECT conversation_id FROM deals WHERE id = ?)", toUser, at, dealId);
         jdbc.update("INSERT INTO lead_routing (deal_id, tenant_id, assigned_at, queued_at) VALUES (?, ?, ?, NULL) "
                 + "ON CONFLICT (deal_id) DO UPDATE SET assigned_at = EXCLUDED.assigned_at, queued_at = NULL", dealId, tenant, at);
+        routing.restartSla(dealId, now);
         jdbc.update("INSERT INTO assignment (tenant_id, deal_id, from_user_id, to_user_id, reason, note, created_by, created_at) "
                 + "VALUES (?, ?, ?, ?, 'MANUAL', ?, ?, ?)", tenant, dealId, from, toUser, reason, caller.id(), at);
-        Map<String, Object> data = Map.of("dealId", dealId, "reason", reason != null ? reason : caller.isManager() ? "Assigned by a manager" : "Handed over by another rep");
+        Map<String, Object> data = Map.of("dealId", dealId, "reason", reason != null ? reason : caller.isManager() ? "Assigned by a manager" : "Handed over by another rep",
+                "by", caller.id());
         events.publishEvent(LiveEvent.toOwnerAndManagers(tenant, toUser, "lead.reassigned", data));
         if (from != null && !from.equals(toUser)) {
             events.publishEvent(LiveEvent.toRep(tenant, from, "lead.reassigned", data));

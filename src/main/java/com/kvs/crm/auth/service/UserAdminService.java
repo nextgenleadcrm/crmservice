@@ -1,6 +1,7 @@
 package com.kvs.crm.auth.service;
 
 import com.kvs.core.tenancy.TenantContext;
+import com.kvs.crm.auth.mobile.MobileSessions;
 import com.kvs.crm.auth.service.UserDirectory.UserRef;
 import com.kvs.crm.web.ApiException;
 import org.springframework.dao.DuplicateKeyException;
@@ -42,12 +43,14 @@ public class UserAdminService {
     private final JdbcTemplate jdbc;
     private final LeadAccess access;
     private final Clock clock;
+    private final MobileSessions mobileSessions;
     private final PasswordEncoder encoder = new BCryptPasswordEncoder();
 
-    public UserAdminService(JdbcTemplate jdbc, LeadAccess access, Clock clock) {
+    public UserAdminService(JdbcTemplate jdbc, LeadAccess access, Clock clock, MobileSessions mobileSessions) {
         this.jdbc = jdbc;
         this.access = access;
         this.clock = clock;
+        this.mobileSessions = mobileSessions;
     }
 
     /**
@@ -103,6 +106,7 @@ public class UserAdminService {
         String temp = temporaryPassword();
         jdbc.update("UPDATE common.users SET password_hash = ?, must_change_password = true, temp_password_expires_at = ?, "
                 + "token_version = token_version + 1 WHERE id = ?", encoder.encode(temp), expiry(), userId);
+        mobileSessions.endAll(tenant(), userId, null);
         audit(tenant(), caller.id(), userId, "RESET");
         return temp;
     }
@@ -122,6 +126,7 @@ public class UserAdminService {
             }
         }
         jdbc.update("UPDATE common.users SET active = ?, token_version = token_version + 1 WHERE id = ?", active, userId);
+        mobileSessions.endAll(tenant(), userId, null);
         audit(tenant(), caller.id(), userId, active ? "REACTIVATED" : "DEACTIVATED");
     }
 
@@ -198,6 +203,12 @@ public class UserAdminService {
      */
     @Transactional
     public void changeOwnPassword(UserRef caller, String currentPassword, String newPassword) {
+        changeOwnPassword(caller, currentPassword, newPassword, null);
+    }
+
+    /** As above, from the mobile app: the phone's own session stays. MobileAuthService then gives it a new pair of tokens. */
+    @Transactional
+    public void changeOwnPassword(UserRef caller, String currentPassword, String newPassword, UUID mobileSession) {
         String hash = jdbc.queryForObject("SELECT password_hash FROM common.users WHERE id = ?", String.class, caller.id());
         if (currentPassword == null || !encoder.matches(currentPassword, hash)) {
             throw new ApiException(HttpStatus.UNAUTHORIZED, "invalid_credentials", "The current password is not right");
@@ -208,6 +219,7 @@ public class UserAdminService {
         }
         jdbc.update("UPDATE common.users SET password_hash = ?, must_change_password = false, temp_password_expires_at = NULL, "
                 + "token_version = token_version + 1 WHERE id = ?", encoder.encode(newPassword), caller.id());
+        mobileSessions.endAll(tenant(), caller.id(), mobileSession);
         audit(tenant(), caller.id(), caller.id(), "PASSWORD_CHANGED");
     }
 

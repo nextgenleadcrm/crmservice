@@ -1,6 +1,7 @@
 package com.kvs.crm.auth.service;
 
 import com.kvs.core.tenancy.TenantContext;
+import com.kvs.crm.auth.mobile.MobileSessions;
 import com.kvs.crm.auth.service.AuthService.Recovery;
 import com.kvs.crm.domain.HostRules;
 import com.kvs.crm.web.ApiException;
@@ -54,6 +55,7 @@ public class PasswordRecoveryService {
     private final RecoveryCodeSender sender;
     private final Clock clock;
     private final HostRules hostRules;
+    private final MobileSessions mobileSessions;
     private final PasswordEncoder encoder = new BCryptPasswordEncoder();
     /** Sends run here, so the answer does not wait for WhatsApp */
     private final ExecutorService sends = Executors.newFixedThreadPool(2, r -> {
@@ -63,12 +65,13 @@ public class PasswordRecoveryService {
     });
 
     public PasswordRecoveryService(JdbcTemplate jdbc, AuthService auth, RecoveryCodeSender sender, Clock clock,
-                                   HostRules hostRules) {
+                                   HostRules hostRules, MobileSessions mobileSessions) {
         this.jdbc = jdbc;
         this.auth = auth;
         this.sender = sender;
         this.clock = clock;
         this.hostRules = hostRules;
+        this.mobileSessions = mobileSessions;
     }
 
     @PreDestroy
@@ -78,15 +81,16 @@ public class PasswordRecoveryService {
 
     /**
      * A code for the account the name points to, sent on WhatsApp. Returns nothing, so every caller gets the same answer.
-     * A request on another tenant's address (or an unknown one, in enforce mode) gets the same answer and no code.
+     * A request on another tenant's address (or an unknown one, in enforce mode) gets the same answer and no code. {@code mobile} is
+     * the app, which works on the platform host for every tenant, as its sign-in does (docs/plans/32-mobile-app.md, §5.1).
      */
-    public void request(String identifier, String host) {
+    public void request(String identifier, String host, boolean mobile) {
         Optional<Recovery> found = auth.findForRecovery(identifier);
         if (found.isEmpty() || !found.get().active() || found.get().phone().isEmpty()) {
             return;
         }
         Recovery who = found.get();
-        if (refusedOn(host, who)) {
+        if (refusedOn(host, who, mobile)) {
             return;
         }
         Instant now = clock.instant();
@@ -107,22 +111,22 @@ public class PasswordRecoveryService {
     }
 
     /** True when the request's host may not serve the account's tenant (plan 25, §8). A null host is not checked. */
-    private boolean refusedOn(String host, Recovery who) {
+    private boolean refusedOn(String host, Recovery who, boolean mobile) {
         if (host == null) {
             return false;
         }
-        return hostRules.refuses(hostRules.check(host, who.tenantId()), host, who.tenantId());
+        return hostRules.refuses(hostRules.check(host, who.tenantId(), mobile), host, who.tenantId());
     }
 
     /**
      * Sets a new password with the code sent for the name. Every wrong answer counts as a try; the code works once.
      * @throws ApiException invalid_code (400), too_many_attempts (429), weak_password or same_password (400)
      */
-    public void confirm(String identifier, String code, String newPassword, String host) {
+    public void confirm(String identifier, String code, String newPassword, String host, boolean mobile) {
         UserAdminService.requirePassword(newPassword);
         Recovery who = auth.findForRecovery(identifier)
                 .filter(Recovery::active)
-                .filter(found -> !refusedOn(host, found))
+                .filter(found -> !refusedOn(host, found, mobile))
                 .orElseThrow(PasswordRecoveryService::invalidCode);
         Instant now = clock.instant();
         List<Pending> pending = jdbc.query(
@@ -157,6 +161,7 @@ public class PasswordRecoveryService {
         }
         jdbc.update("UPDATE common.users SET password_hash = ?, must_change_password = false, temp_password_expires_at = NULL, "
                 + "token_version = token_version + 1 WHERE id = ?", encoder.encode(newPassword), who.id());
+        mobileSessions.endAll(who.tenantId(), who.id(), null);
         // The recovery is found across tenants, so the user's tenant is set here for the tenant's own log (S6)
         TenantContext.runAs(who.tenantId(), () -> jdbc.update(
                 "INSERT INTO user_audit (tenant_id, actor_id, target_id, action) VALUES (?, ?, ?, 'PASSWORD_RECOVERED')",

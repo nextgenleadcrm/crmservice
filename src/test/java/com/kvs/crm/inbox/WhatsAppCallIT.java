@@ -10,6 +10,9 @@ import com.kvs.crm.channel.service.MetaCallException;
 import com.kvs.crm.channel.service.MetaError;
 import com.kvs.crm.channel.service.MetaGraph;
 import com.kvs.crm.inbox.service.WhatsAppCallService;
+import com.kvs.crm.notification.service.LiveEvent;
+import com.kvs.crm.notification.service.LiveHub;
+import com.kvs.crm.routing.service.RoutingTick;
 import com.kvs.crm.web.ApiException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -19,8 +22,11 @@ import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.event.ApplicationEvents;
+import org.springframework.test.context.event.RecordApplicationEvents;
 
 import java.sql.Timestamp;
+import java.util.List;
 import java.util.UUID;
 
 import static com.kvs.crm.routing.RoutingFixtures.*;
@@ -34,6 +40,7 @@ import static org.mockito.Mockito.when;
 
 /** WhatsApp voice calls (plan 11, Phase 1) on the real test database. Meta is mocked; the payloads follow Meta's documented shape. */
 @SpringBootTest
+@RecordApplicationEvents
 @ActiveProfiles("test")
 @Import(TestClockConfig.class)
 class WhatsAppCallIT {
@@ -43,7 +50,10 @@ class WhatsAppCallIT {
     static final UserRef REP_RAVI = new UserRef(RAVI, "REP");
     static final UserRef REP_MEENA = new UserRef(MEENA, "REP");
 
+    @Autowired ApplicationEvents events;
     @Autowired WhatsAppCallService calls;
+    @Autowired LiveHub hub;
+    @Autowired RoutingTick tick;
     @Autowired JdbcTemplate jdbc;
     @Autowired ObjectMapper json;
 
@@ -105,6 +115,85 @@ class WhatsAppCallIT {
 
         connect("wacid.A1"); // a second delivery changes nothing
         assertThat(jdbc.queryForObject("SELECT count(*) FROM " + SCHEMA + ".whatsapp_call", Integer.class)).isEqualTo(1);
+    }
+
+    /** The mobile app's "keep getting leads" (plan 32, §5.2): ONLINE for leads, but a closed app can't ring for a WhatsApp call */
+    @Test
+    void anOwnerWhoseAppIsClosedDoesNotKeepTheCallFromTheOthers() throws Exception {
+        connect("wacid.A2");
+        owns(jdbc, dealOf("wacid.A2"), RAVI);
+        terminate("wacid.A2", "");
+        jdbc.update("UPDATE " + SCHEMA + ".rep_profile SET available_until = ?, last_seen_at = ? WHERE user_id = ?",
+                Timestamp.from(TestClockConfig.MONDAY_11_IST.plusSeconds(3600)), Timestamp.from(TestClockConfig.MONDAY_11_IST.minusSeconds(60)), RAVI);
+        events.clear();
+        connect("wacid.A3");
+        assertThat(rung()).as("the app was open a minute ago").contains(RAVI).doesNotContain(MEENA);
+        terminate("wacid.A3", "");
+
+        jdbc.update("UPDATE " + SCHEMA + ".rep_profile SET last_seen_at = ? WHERE user_id = ?",
+                Timestamp.from(TestClockConfig.MONDAY_11_IST.minusSeconds(660)), RAVI);
+        events.clear();
+        connect("wacid.A4");
+        assertThat(rung()).contains(RAVI, MEENA);
+    }
+
+    /** The app makes a rep ONLINE, but a WhatsApp call rings only in the web app (plan 32, §8) */
+    @Test
+    void anOwnerWhoHasOnlyTheMobileAppOpenDoesNotKeepTheCallFromTheOthers() throws Exception {
+        connect("wacid.M1");
+        owns(jdbc, dealOf("wacid.M1"), RAVI);
+        terminate("wacid.M1", "");
+        try {
+            events.clear();
+            connect("wacid.M2");
+            assertThat(rung()).as("a rep who uses only the web app, as before").contains(RAVI).doesNotContain(MEENA);
+            terminate("wacid.M2", "");
+
+            jdbc.update("INSERT INTO common.mobile_session (user_id, tenant_id, refresh_hash, token_version, platform, expires_at) "
+                    + "SELECT id, tenant_id, 'call-test', token_version, 'ANDROID', ? FROM common.users WHERE id = ?",
+                    Timestamp.from(TestClockConfig.MONDAY_11_IST.plusSeconds(3600)), RAVI);
+            hub.subscribe(TENANT, RAVI, false, false);
+            events.clear();
+            connect("wacid.M3");
+            assertThat(rung()).as("the app is open, the web app is not").contains(RAVI, MEENA);
+
+            hub.subscribe(TENANT, RAVI, false, true);
+            events.clear();
+            terminate("wacid.M3", "");
+            assertThat(heard("call.ended")).as("everybody it rang for hears the end, also when the owner has opened the web app since").contains(RAVI, MEENA);
+
+            events.clear();
+            connect("wacid.M4");
+            assertThat(rung()).as("the web app is open too").contains(RAVI).doesNotContain(MEENA);
+            terminate("wacid.M4", "");
+        } finally {
+            jdbc.update("DELETE FROM common.mobile_session WHERE refresh_hash = 'call-test'");
+        }
+    }
+
+    /** The lead waited in the queue past its deadline: the rep who answers the call has it, and five minutes for the first reply */
+    @Test
+    void anAnsweredCallGivesAWaitingLeadANewDeadline() throws Exception {
+        connect("wacid.D1");
+        UUID lead = dealOf("wacid.D1");
+        jdbc.update("INSERT INTO " + SCHEMA + ".lead_routing (deal_id, tenant_id, queued_at, sla_due_at) VALUES (?, ?, ?, ?)", lead, TENANT,
+                Timestamp.from(TestClockConfig.MONDAY_11_IST.minusSeconds(360)), Timestamp.from(TestClockConfig.MONDAY_11_IST.minusSeconds(60)));
+
+        TenantContext.runAs(TENANT, () -> calls.answer(REP_MEENA, "wacid.D1", "v=0 answer"));
+
+        assertThat(jdbc.queryForObject("SELECT sla_due_at FROM " + SCHEMA + ".lead_routing WHERE deal_id = ?", Timestamp.class, lead).toInstant())
+                .isEqualTo(TestClockConfig.MONDAY_11_IST.plusSeconds(300));
+        TenantContext.runAs(TENANT, () -> tick.tickTenant(TestClockConfig.MONDAY_11_IST));
+        assertThat(jdbc.queryForObject("SELECT assigned_to FROM " + SCHEMA + ".deals WHERE id = ?", UUID.class, lead)).isEqualTo(MEENA);
+    }
+
+    /** Who heard call.incoming since the last clear */
+    private List<UUID> rung() {
+        return heard("call.incoming");
+    }
+
+    private List<UUID> heard(String type) {
+        return events.stream(LiveEvent.class).filter(e -> type.equals(e.type())).map(LiveEvent::userId).toList();
     }
 
     @Test

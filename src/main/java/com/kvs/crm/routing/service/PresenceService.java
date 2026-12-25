@@ -18,21 +18,27 @@ public class PresenceService {
 
     private final JdbcTemplate jdbc;
     private final QueueDrain drain;
+    private final RepAvailability availability;
 
-    public PresenceService(JdbcTemplate jdbc, QueueDrain drain) {
+    public PresenceService(JdbcTemplate jdbc, QueueDrain drain, RepAvailability availability) {
         this.jdbc = jdbc;
         this.drain = drain;
+        this.availability = availability;
     }
 
-    /** LEAVE is set by a manager, not by the rep, so it is refused here */
+    /**
+     * LEAVE is set by a manager, not by the rep, so it is refused here. BREAK and OFFLINE also end "keep getting leads when the
+     * app is closed" (RepAvailability).
+     */
     public void setStatus(UUID userId, String status, Instant now) {
         if (!STATUSES.contains(status)) {
             throw new IllegalArgumentException("status must be ONLINE, BREAK or OFFLINE");
         }
         int updated = jdbc.update(
-                "UPDATE rep_profile SET status = ?, status_changed_at = ?, last_seen_at = ? "
+                "UPDATE rep_profile SET status = ?, status_changed_at = ?, last_seen_at = ?, "
+                        + "available_until = CASE WHEN CAST(? AS boolean) THEN available_until END "
                         + "WHERE user_id = ? AND status <> 'LEAVE'",
-                status, Timestamp.from(now), Timestamp.from(now), userId);
+                status, Timestamp.from(now), Timestamp.from(now), "ONLINE".equals(status), userId);
         if (updated == 0) {
             throw new IllegalStateException("No rep profile to update, or the rep is on leave");
         }
@@ -64,7 +70,7 @@ public class PresenceService {
     /** The rep's own status, shift, load and capacity. A user with no rep profile gets empty fields. */
     public java.util.Map<String, Object> me(UUID userId, Instant now) {
         java.util.List<java.util.Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT p.status, p.max_active_leads, p.max_new_per_hour, p.weight, "
+                "SELECT p.status, p.max_active_leads, p.max_new_per_hour, p.weight, p.available_until, "
                         + "(SELECT count(*) FROM deals d WHERE d.assigned_to = p.user_id AND d.status = 'open') AS active_leads, "
                         + "(SELECT count(*) FROM assignment a WHERE a.to_user_id = p.user_id AND a.reason <> 'STICKY' AND a.created_at > ?) AS new_last_hour "
                         + "FROM rep_profile p WHERE p.user_id = ?",
@@ -72,6 +78,8 @@ public class PresenceService {
         java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
         if (rows.isEmpty()) {
             out.put("status", null);
+            out.put("availableUntil", null);
+            out.put("shiftEndsAt", null);
             return out;
         }
         java.util.Map<String, Object> r = rows.get(0);
@@ -83,6 +91,11 @@ public class PresenceService {
         out.put("load", capacity <= 0 ? null : active / capacity);
         out.put("newLastHour", ((Number) r.get("new_last_hour")).longValue());
         out.put("maxNewPerHour", r.get("max_new_per_hour"));
+        Timestamp until = (Timestamp) r.get("available_until");
+        // A time that has just passed is cleared by the next tick; the app must not show it until then
+        out.put("availableUntil", until == null || !until.toInstant().isAfter(now) ? null : until.toInstant().toString());
+        Instant shiftEnd = availability.shiftEnd(userId, now);
+        out.put("shiftEndsAt", shiftEnd == null ? null : shiftEnd.toString());
         return out;
     }
 }
