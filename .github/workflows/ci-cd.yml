@@ -1,3 +1,6 @@
+# main takes changes only through pull requests: the repository ruleset "main: PRs only, CI must pass" requires the
+# checks "Build & Package Boot JAR", "Run Tests" and "Build & Publish Docker Image", which are the job names below.
+# Renaming one of those jobs means changing the ruleset too (docs/plans/33-branch-protection.md in the crm workspace).
 name: CI/CD Pipeline - CRM Service
 
 on:
