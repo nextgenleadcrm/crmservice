@@ -24,6 +24,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -212,17 +213,37 @@ public class AppointmentService {
                 + "ORDER BY a.start_at DESC", dealId);
     }
 
+    /** The most days one range of the appointments view may span: six weeks, a month's calendar grid */
+    public static final int MAX_RANGE_DAYS = 42;
+
     /**
      * The day view for one date. A rep sees their own leads only. Only a manager may ask for scope "all", and the
      * phone numbers are masked for everyone but a manager.
      */
     public List<Map<String, Object>> dayView(UserRef caller, LocalDate date, UUID doctorId, String scope) {
+        return rangeView(caller, date, date, doctorId, scope);
+    }
+
+    /**
+     * The appointments of the IST days from {@code first} to {@code last}, both included, for the week and month views
+     * of the Appointments page: at most {@link #MAX_RANGE_DAYS} days. The same rows and rules as the day view.
+     */
+    public List<Map<String, Object>> rangeView(UserRef caller, LocalDate first, LocalDate last, UUID doctorId, String scope) {
+        if (first == null || last == null) {
+            throw ApiException.badRequest("date_required", "Give a date, or both from and to");
+        }
+        if (last.isBefore(first)) {
+            throw ApiException.badRequest("bad_range", "The range ends before it starts");
+        }
+        if (ChronoUnit.DAYS.between(first, last) + 1 > MAX_RANGE_DAYS) {
+            throw ApiException.badRequest("range_too_long", "A range can span at most " + MAX_RANGE_DAYS + " days");
+        }
         boolean all = "all".equals(scope) || (scope == null && caller.isManager());
         if (all && !caller.isManager()) {
             throw ApiException.forbidden("managers_only", "Only a manager can see every doctor's day");
         }
-        Instant from = date.atStartOfDay(BusinessHours.ZONE).toInstant();
-        Instant to = date.plusDays(1).atStartOfDay(BusinessHours.ZONE).toInstant();
+        Instant from = first.atStartOfDay(BusinessHours.ZONE).toInstant();
+        Instant to = last.plusDays(1).atStartOfDay(BusinessHours.ZONE).toInstant();
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT a.id, a.deal_id AS \"dealId\", a.doctor_id AS \"doctorId\", d.name AS \"doctorName\", "
                         + "d.speciality AS \"doctorSpeciality\", c.name AS \"customerName\", "

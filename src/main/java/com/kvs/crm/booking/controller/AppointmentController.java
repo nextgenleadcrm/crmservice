@@ -5,6 +5,7 @@ import com.kvs.crm.booking.service.AppointmentService.BookRequest;
 import com.kvs.crm.booking.service.AppointmentService.RescheduleRequest;
 import com.kvs.crm.booking.service.AppointmentService.StatusRequest;
 import com.kvs.crm.booking.service.SlotService;
+import com.kvs.crm.web.ApiException;
 import com.kvs.crm.web.CurrentUser;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
@@ -54,11 +55,22 @@ public class AppointmentController {
         return ResponseEntity.ok(out);
     }
 
+    /**
+     * One day ({@code date}), or the days {@code from} to {@code to}, both included (at most 42, for the week and month
+     * views). Either form returns the same rows; old apps send only {@code date}.
+     */
     @GetMapping("/appointments")
-    public ResponseEntity<List<Map<String, Object>>> dayView(@RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
+    public ResponseEntity<List<Map<String, Object>>> dayView(@RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
+                                                            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+                                                            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
                                                             @RequestParam(required = false) UUID doctorId,
                                                             @RequestParam(required = false) String scope, Principal principal) {
-        return ResponseEntity.ok(appointments.dayView(currentUser.require(principal), date, doctorId, scope));
+        if (date != null && (from != null || to != null)) {
+            throw ApiException.badRequest("bad_range", "Give a date, or from and to, not both");
+        }
+        LocalDate first = date != null ? date : from;
+        LocalDate last = date != null ? date : to;
+        return ResponseEntity.ok(appointments.rangeView(currentUser.require(principal), first, last, doctorId, scope));
     }
 
     @GetMapping("/leads/{dealId}/appointments")
