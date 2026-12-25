@@ -508,6 +508,52 @@ class BookingIT {
         assertThat((String) manager.get(0).get("phone")).doesNotStartWith("****");
     }
 
+    // ---- the week and month views: a range of days ----
+
+    @Test
+    void aRangeViewHasEveryDayFromTheFirstToTheLastIncluded() {
+        book(MANAGER_USER, newLead(jdbc, null, null), at(7, 14, 0));
+        book(MANAGER_USER, newLead(jdbc, null, null), at(9, 11, 0));
+        book(MANAGER_USER, newLead(jdbc, null, null), at(12, 18, 45));   // Saturday, the last slot of the day
+        book(MANAGER_USER, newLead(jdbc, null, null), at(14, 10, 0));    // the Monday after
+
+        LocalDate monday = LocalDate.of(2026, 12, 7);
+        List<Map<String, Object>> week = as(() -> appointments.rangeView(MANAGER_USER, monday, monday.plusDays(6), doctor, "all"));
+        assertThat(week).extracting(r -> ((Timestamp) r.get("startAt")).toInstant())
+                .containsExactly(at(7, 14, 0), at(9, 11, 0), at(12, 18, 45));
+
+        List<Map<String, Object>> twoDays = as(() -> appointments.rangeView(MANAGER_USER, monday.plusDays(1), monday.plusDays(2), doctor, "all"));
+        assertThat(twoDays).hasSize(1);
+        // one day as a range is the day view
+        assertThat(as(() -> appointments.rangeView(MANAGER_USER, monday, monday, doctor, "all")))
+                .isEqualTo(as(() -> appointments.dayView(MANAGER_USER, monday, doctor, "all")));
+    }
+
+    @Test
+    void aRangeViewKeepsARepToTheirOwnLeads() {
+        UUID mine = newLead(jdbc, null, null);
+        owns(jdbc, mine, RAVI);
+        book(REP_USER, mine, at(8, 14, 0));
+        book(MANAGER_USER, newLead(jdbc, null, null), at(9, 15, 0));
+        LocalDate monday = LocalDate.of(2026, 12, 7);
+
+        List<Map<String, Object>> rep = as(() -> appointments.rangeView(REP_USER, monday, monday.plusDays(6), null, null));
+        assertThat(rep).hasSize(1);
+        assertThat((String) rep.get(0).get("phone")).startsWith("****");
+        assertThat(codeOf(() -> appointments.rangeView(REP_USER, monday, monday.plusDays(6), null, "all"))).isEqualTo("managers_only");
+    }
+
+    @Test
+    void aRangeSpansAtMostSixWeeksAndEndsOnOrAfterItsFirstDay() {
+        LocalDate first = LocalDate.of(2026, 12, 7);
+        book(MANAGER_USER, newLead(jdbc, null, null), at(7, 14, 0));
+
+        assertThat(as(() -> appointments.rangeView(MANAGER_USER, first, first.plusDays(41), doctor, "all"))).hasSize(1);
+        assertThat(codeOf(() -> appointments.rangeView(MANAGER_USER, first, first.plusDays(42), doctor, "all"))).isEqualTo("range_too_long");
+        assertThat(codeOf(() -> appointments.rangeView(MANAGER_USER, first, first.minusDays(1), doctor, "all"))).isEqualTo("bad_range");
+        assertThat(codeOf(() -> appointments.rangeView(MANAGER_USER, null, first, doctor, "all"))).isEqualTo("date_required");
+    }
+
     // ---- the confirmation in the lead's thread ----
 
     /** A conversation for the lead's contact, whose last message from the customer was at the given time */
