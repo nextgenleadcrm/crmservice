@@ -57,6 +57,9 @@ public class LeadQueryService {
                     + "c.id AS contact_id, c.name AS contact_name, c.phone AS contact_phone, c.language AS contact_language, "
                     + "c.delivery_address AS contact_delivery_address, "
                     + "cv.last_message_text, cv.last_message_at, cv.last_inbound_at, cv.ai_reply_count, cv.ai_paused, cv.ai_handoff_reason, lr.sla_due_at, lr.queued_at, "
+                    // Not from the conversation's times: the bot can answer in the same instant, and then its answer is the last one
+                    + "(SELECT m.sender_type FROM messages m WHERE m.conversation_id = d.conversation_id "
+                    + "ORDER BY m.created_at DESC, (m.sender_type = 'customer') LIMIT 1) AS last_sender, "
                     + "d.entry_number, b.id AS branch_id, b.name AS branch_name, "
                     // The number the lead came in on, for people: its label, else its phone (docs/plans/10-multiple-numbers.md)
                     + ENTRY_LABEL + " AS entry_label, "
@@ -329,6 +332,9 @@ public class LeadQueryService {
         m.put("lastMessageAt", instant(rs.getTimestamp("last_message_at")));
 
         Instant lastInbound = instant(rs.getTimestamp("last_inbound_at"));
+        // A rep, the bot, the AI or the phone app wrote last, not the customer
+        String lastSender = rs.getString("last_sender");
+        m.put("lastMessageFromUs", lastSender != null && !"customer".equals(lastSender));
         m.put("windowOpen", lastInbound != null && now.isBefore(lastInbound.plus(SERVICE_WINDOW)));
 
         Instant sla = instant(rs.getTimestamp("sla_due_at"));

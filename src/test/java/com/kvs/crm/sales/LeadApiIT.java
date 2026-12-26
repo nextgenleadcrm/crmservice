@@ -100,6 +100,28 @@ class LeadApiIT {
         assertThat(recent.items()).extracting(row -> row.get("id")).containsExactly(newest, middle, older);
     }
 
+    @Test
+    void aLeadSaysWhoWroteLast() {
+        UUID lead = leadWithLastMessage(NOW.minus(Duration.ofMinutes(5)));
+        java.util.function.Supplier<Object> fromUs = () -> TenantContext.callAs(TENANT,
+                () -> queries.list(MANAGER_USER, "all", null, null, 0, 50, NOW)).items().get(0).get("lastMessageFromUs");
+        java.util.function.BiConsumer<String, Instant> wrote = (sender, at) -> jdbc.update("INSERT INTO " + SCHEMA
+                + ".messages (tenant_id, conversation_id, sender_type, content_text, created_at) SELECT ?, conversation_id, ?, 'Hi', ? FROM "
+                + SCHEMA + ".deals WHERE id = ?", TENANT, sender, Timestamp.from(at), lead);
+        assertThat(fromUs.get()).as("no message").isEqualTo(false);
+
+        Instant first = NOW.minus(Duration.ofMinutes(5));
+        wrote.accept("customer", first);
+        assertThat(fromUs.get()).as("the customer").isEqualTo(false);
+        wrote.accept("bot", first);
+        assertThat(fromUs.get()).as("the bot, in the same instant").isEqualTo(true);
+        wrote.accept("customer", first.plusSeconds(60));
+        assertThat(fromUs.get()).as("the customer again").isEqualTo(false);
+        wrote.accept("agent", first.plusSeconds(120));
+        assertThat(fromUs.get()).as("a rep").isEqualTo(true);
+        assertThat(TenantContext.callAs(TENANT, () -> queries.detail(MANAGER_USER, lead, NOW)).get("lastMessageFromUs")).isEqualTo(true);
+    }
+
     // ---- which business number a lead came in on and replies go from (plan 10, phase 3) ----
 
     private static final String FRONT_DESK = "1000000000000771";
@@ -351,6 +373,38 @@ class LeadApiIT {
         assertThatThrownBy(() -> TenantContext.runAs(TENANT,
                 () -> stages.patch(REP_RAVI, lead, new Patch(null, null, null, null, null, null, "second", 0), NOW)))
                 .isInstanceOf(ApiException.class).extracting("code").isEqualTo("version_conflict");
+    }
+
+    /** "Mark done" in both apps: the date goes, and nothing else of the lead changes */
+    @Test
+    void aFollowUpCanBeCleared() {
+        UUID lead = leadOwnedBy(RAVI);
+        java.time.Instant due = NOW.minusSeconds(3600);
+        TenantContext.runAs(TENANT, () -> stages.patch(REP_RAVI, lead, new Patch("CONTACTED", null, null, null, null, due, "call back", null), NOW));
+        assertThat(followUpOf(lead)).isEqualTo(java.sql.Timestamp.from(due));
+        // A change that doesn't name it keeps it, as app versions already on phones expect
+        TenantContext.runAs(TENANT, () -> stages.patch(REP_RAVI, lead, new Patch(null, null, null, null, null, null, "called", null), NOW));
+        assertThat(followUpOf(lead)).isEqualTo(java.sql.Timestamp.from(due));
+
+        int version = version(lead);
+        TenantContext.runAs(TENANT, () -> stages.patch(REP_RAVI, lead, new Patch(null, null, null, null, null, null, null, version, true), NOW));
+        assertThat(followUpOf(lead)).isNull();
+        assertThat(stageOf(lead)).isEqualTo("CONTACTED");
+        assertThat(version(lead)).isEqualTo(version + 1);
+        assertThat(jdbc.queryForMap("SELECT status, notes, assigned_to FROM " + SCHEMA + ".deals WHERE id = ?", lead))
+                .containsEntry("status", "open").containsEntry("notes", "called").containsEntry("assigned_to", RAVI);
+
+        // Somebody changed the lead first: refused, as every change is
+        assertThatThrownBy(() -> TenantContext.runAs(TENANT,
+                () -> stages.patch(REP_RAVI, lead, new Patch(null, null, null, null, null, null, null, version, true), NOW)))
+                .isInstanceOf(ApiException.class).extracting("code").isEqualTo("version_conflict");
+        assertThatThrownBy(() -> TenantContext.runAs(TENANT,
+                () -> stages.patch(REP_RAVI, lead, new Patch(null, null, null, null, null, due, null, null, true), NOW)))
+                .isInstanceOf(ApiException.class).extracting("code").isEqualTo("follow_up_both");
+    }
+
+    private java.sql.Timestamp followUpOf(UUID lead) {
+        return jdbc.queryForObject("SELECT next_follow_up_at FROM " + SCHEMA + ".deals WHERE id = ?", java.sql.Timestamp.class, lead);
     }
 
     /** PUT /leads/{id}/order with a version answers as PATCH /leads/{id} does; without one, as before */
