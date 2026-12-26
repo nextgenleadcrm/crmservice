@@ -3,6 +3,7 @@ package com.kvs.crm.auth.service;
 import com.kvs.core.tenancy.TenantContext;
 import com.kvs.crm.auth.mobile.MobileSessions;
 import com.kvs.crm.auth.service.UserDirectory.UserRef;
+import com.kvs.crm.routing.service.NumberTeam;
 import com.kvs.crm.web.ApiException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
@@ -44,13 +45,15 @@ public class UserAdminService {
     private final LeadAccess access;
     private final Clock clock;
     private final MobileSessions mobileSessions;
+    private final NumberTeam numbers;
     private final PasswordEncoder encoder = new BCryptPasswordEncoder();
 
-    public UserAdminService(JdbcTemplate jdbc, LeadAccess access, Clock clock, MobileSessions mobileSessions) {
+    public UserAdminService(JdbcTemplate jdbc, LeadAccess access, Clock clock, MobileSessions mobileSessions, NumberTeam numbers) {
         this.jdbc = jdbc;
         this.access = access;
         this.clock = clock;
         this.mobileSessions = mobileSessions;
+        this.numbers = numbers;
     }
 
     /**
@@ -60,6 +63,13 @@ public class UserAdminService {
     @Transactional
     public NewUser addUser(UserRef caller, String name, String email, String phone, String role,
                            int maxActiveLeads, int maxNewPerHour, String weight, List<UUID> branchIds) {
+        return addUser(caller, name, email, phone, role, maxActiveLeads, maxNewPerHour, weight, branchIds, null);
+    }
+
+    /** As above, with the numbers a new rep answers (docs/plans/35-number-routing.md). Ignored for a manager or an admin. */
+    @Transactional
+    public NewUser addUser(UserRef caller, String name, String email, String phone, String role, int maxActiveLeads,
+                           int maxNewPerHour, String weight, List<UUID> branchIds, List<String> entryNumbers) {
         access.requireManager(caller);
         requireText(name, "name_required", "Name is required");
         requireText(email, "email_required", "Email is required");
@@ -87,6 +97,7 @@ public class UserAdminService {
             jdbc.update("INSERT INTO rep_profile (user_id, tenant_id, max_active_leads, max_new_per_hour, weight, status) "
                             + "VALUES (?, ?, ?, ?, ?::numeric, 'OFFLINE')",
                     id, tenant, maxActiveLeads, maxNewPerHour, weight == null ? "1.00" : weight);
+            numbers.replace(id, entryNumbers);
         }
         if (!"ADMIN".equals(wanted)) {
             writeBranches(caller, id, branchIds);
@@ -139,6 +150,20 @@ public class UserAdminService {
         access.requireManager(caller);
         requireMayManage(caller, userId);
         writeBranches(caller, userId, branchIds);
+    }
+
+    /**
+     * Replaces the numbers a rep answers (docs/plans/35-number-routing.md). None is allowed: the rep then gets leads only from the
+     * numbers that are open to every rep. A manager may choose any number of the tenant, for the reps they may change.
+     */
+    @Transactional
+    public void setNumbers(UserRef caller, UUID userId, List<String> entryNumbers) {
+        access.requireManager(caller);
+        requireMayManage(caller, userId);
+        if (!"REP".equals(jdbc.queryForObject("SELECT role FROM common.users WHERE id = ?", String.class, userId))) {
+            throw ApiException.badRequest("not_a_rep", "Only a rep answers numbers");
+        }
+        numbers.replace(userId, entryNumbers);
     }
 
     /**

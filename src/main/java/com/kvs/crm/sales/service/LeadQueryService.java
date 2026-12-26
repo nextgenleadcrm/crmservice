@@ -185,12 +185,15 @@ public class LeadQueryService {
         String effectiveScope = scope == null || scope.isBlank() ? "mine" : scope;
         List<Object> args = new ArrayList<>();
         StringBuilder where = new StringBuilder(" WHERE d.status = 'open'");
-        if (!"ADMIN".equals(caller.role())) {
+        // A manager's lists keep to the branches they work at. A rep sees every lead they own, whatever its branch: leads reach
+        // a rep by number (docs/plans/35-number-routing.md). The scopes below let a rep ask for nothing else.
+        boolean byBranch = !"ADMIN".equals(caller.role()) && caller.isManager();
+        if (byBranch) {
             where.append(" AND d.branch_id IN (SELECT ub.branch_id FROM user_branch ub WHERE ub.user_id = CAST(? AS uuid))");
             args.add(caller.id().toString());
         }
         if (branchId != null && !branchId.isBlank()) {
-            if (!"ADMIN".equals(caller.role())) {
+            if (byBranch) {
                 Integer mine = jdbc.queryForObject("SELECT count(*) FROM user_branch WHERE user_id = ? AND branch_id = CAST(? AS uuid)",
                         Integer.class, caller.id(), branchId);
                 if (mine == null || mine == 0) {

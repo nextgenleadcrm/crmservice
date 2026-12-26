@@ -87,8 +87,8 @@ public class ExotelDialService {
         if (owner != null) {
             addPhone(numbers, owner);
         }
-        // Extra numbers come from the branch's reps only, like the routing pool
-        List<RepLoad> extras = loads.snapshot(now, branch).stream()
+        // Extra numbers come from the reps of the lead's number only, like the routing pool
+        List<RepLoad> extras = loads.snapshot(now, opened.deal().getEntryNumber()).stream()
                 .filter(r -> r.inShift() && r.underCapacity() && !r.userId().equals(ownerToSkip))
                 .sorted(Comparator.comparingDouble(RepLoad::loadScore))
                 .limit(EXTRA_REPS)

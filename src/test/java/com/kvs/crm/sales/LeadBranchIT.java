@@ -105,20 +105,19 @@ class LeadBranchIT {
     }
 
     @Test
-    void aMovedLeadLeavesAnOwnerWhoDoesNotWorkAtTheNewBranch() {
+    void aMovedLeadKeepsAnOwnerWhoDoesNotWorkAtTheNewBranch() {
         UUID lead = newLead(jdbc, null, null);
         owns(jdbc, lead, RAVI);
 
         TenantContext.runAs(TENANT, () -> moves.moveToBranch(MANAGER_USER, lead, second, TestClockConfig.MONDAY_11_IST));
 
         assertThat(branchOf(lead)).isEqualTo(second);
-        // Nobody works at the new branch, so the lead waits in its queue
-        assertThat(ownerOf(lead)).isNull();
+        // The number picks the rep, not the branch (docs/plans/35-number-routing.md)
+        assertThat(ownerOf(lead)).isEqualTo(RAVI);
     }
 
     @Test
-    void aRepWhoWorksAtTheNewBranchKeepsTheLead() {
-        jdbc.update("INSERT INTO " + SCHEMA + ".user_branch (user_id, branch_id, tenant_id) VALUES (?, ?, ?)", RAVI, second, TENANT);
+    void aRepMovesTheirOwnLeadAndKeepsIt() {
         UUID lead = newLead(jdbc, null, null);
         owns(jdbc, lead, RAVI);
 

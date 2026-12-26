@@ -16,6 +16,7 @@ import com.kvs.crm.inbox.entity.Conversation;
 import com.kvs.crm.auth.mobile.MobileSessions;
 import com.kvs.crm.notification.service.LiveEvent;
 import com.kvs.crm.notification.service.LiveHub;
+import com.kvs.crm.routing.service.NumberTeam;
 import com.kvs.crm.routing.service.RoutingEngine;
 import com.kvs.crm.routing.service.RoutingTick;
 import com.kvs.crm.sales.service.LeadBranch;
@@ -57,6 +58,7 @@ public class WhatsAppCallService {
     private final LeadService leads;
     private final LeadBranch leadBranch;
     private final RoutingEngine routing;
+    private final NumberTeam numbers;
     private final MetaGraph meta;
     private final ChannelSettings settings;
     private final ApplicationEventPublisher events;
@@ -69,7 +71,7 @@ public class WhatsAppCallService {
     private final MobileSessions mobileSessions;
 
     public WhatsAppCallService(JdbcTemplate jdbc, ContactService contacts, ConversationService conversations, LeadService leads,
-                               LeadBranch leadBranch, RoutingEngine routing, MetaGraph meta, ChannelSettings settings,
+                               LeadBranch leadBranch, RoutingEngine routing, NumberTeam numbers, MetaGraph meta, ChannelSettings settings,
                                ApplicationEventPublisher events, Clock clock,
                                com.kvs.crm.channel.service.ContactMessenger messenger, com.kvs.crm.channel.service.SendingNumber sendingNumber,
                                com.kvs.crm.channel.service.TemplateService templates, TemplateBindings bindings,
@@ -86,6 +88,7 @@ public class WhatsAppCallService {
         this.leads = leads;
         this.leadBranch = leadBranch;
         this.routing = routing;
+        this.numbers = numbers;
         this.meta = meta;
         this.settings = settings;
         this.events = events;
@@ -226,7 +229,7 @@ public class WhatsAppCallService {
                     ? "Someone else answered this call." : "This call has ended.");
         }
         if (!mayAnswer(caller, c.dealId())) {
-            throw ApiException.forbidden("not_your_call", "This call is for another branch.");
+            throw ApiException.forbidden("not_your_call", "This call is on a number you don't answer.");
         }
         String token = token(c.phoneNumberId());
         try {
@@ -503,7 +506,7 @@ public class WhatsAppCallService {
     /** The customer and number a call out goes to: the lead's WhatsApp conversation and the number it uses */
     private Target target(UserRef caller, UUID dealId) {
         if (!mayAnswer(caller, dealId)) {
-            throw ApiException.forbidden("not_your_call", "This lead is for another branch.");
+            throw ApiException.forbidden("not_your_call", "This lead came in on a number you don't answer.");
         }
         List<Target> rows = jdbc.query("SELECT d.contact_id, d.conversation_id, d.status, c.phone, v.last_inbound_at FROM deals d "
                         + "JOIN contacts c ON c.id = d.contact_id LEFT JOIN conversations v ON v.id = d.conversation_id WHERE d.id = ?",
@@ -544,7 +547,7 @@ public class WhatsAppCallService {
 
     /**
      * The people a call rings for: the lead's owner alone when they are online and can hear it, else every online rep of the
-     * lead's branch too; managers always. The same people hear when it is taken or ends, so their ringing stops: with {@code stops}
+     * lead's number too (NumberTeam); managers always. The same people hear when it is taken or ends, so their ringing stops: with {@code stops}
      * an owner who uses the mobile app is never alone, since they may have opened the web app after the ringing began.
      */
     Set<UUID> ringFor(UUID dealId, boolean stops) {
@@ -555,9 +558,10 @@ public class WhatsAppCallService {
             reps.add(owner);
         }
         if (!online || !hearsAlone(owner, stops)) {
+            NumberTeam.Team team = numbers.ofLead(dealId);
             reps.addAll(jdbc.queryForList("SELECT u.id FROM common.users u JOIN rep_profile p ON p.user_id = u.id "
-                    + "JOIN user_branch ub ON ub.user_id = u.id JOIN deals d ON d.branch_id = ub.branch_id "
-                    + "WHERE d.id = ? AND u.role = 'REP' AND u.active AND p.status = 'ONLINE' ORDER BY u.id", UUID.class, dealId));
+                    + "WHERE u.tenant_id = ? AND u.role = 'REP' AND u.active AND p.status = 'ONLINE' ORDER BY u.id", UUID.class, tenant())
+                    .stream().filter(team::has).toList());
         }
         return reps;
     }
@@ -578,8 +582,7 @@ public class WhatsAppCallService {
         if (caller.id().equals(owner)) {
             return true;
         }
-        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM user_branch ub JOIN deals d ON d.branch_id = ub.branch_id "
-                + "WHERE d.id = ? AND ub.user_id = ?)", Boolean.class, dealId, caller.id()));
+        return numbers.ofLead(dealId).has(caller.id());
     }
 
     /** The person who answers an unowned lead's call takes the lead, as with an answered Exotel call */

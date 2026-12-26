@@ -1,5 +1,7 @@
 package com.kvs.crm.routing.controller;
 
+import com.kvs.crm.auth.service.UserAdminService;
+import com.kvs.crm.routing.service.NumberTeam;
 import com.kvs.crm.routing.service.RepSettingsService;
 import com.kvs.crm.routing.service.RepSettingsService.Shift;
 import com.kvs.crm.web.CurrentUser;
@@ -30,11 +32,19 @@ public class RepSettingsController {
     public record DoctorsRequest(List<UUID> doctorIds) {
     }
 
+    /** Numbers as GET /routing/numbers names them: a WhatsApp phone_number_id, or an ExoPhone with its "+" */
+    public record NumbersRequest(List<String> numbers) {
+    }
+
     private final RepSettingsService settings;
+    private final NumberTeam numbers;
+    private final UserAdminService users;
     private final CurrentUser currentUser;
 
-    public RepSettingsController(RepSettingsService settings, CurrentUser currentUser) {
+    public RepSettingsController(RepSettingsService settings, NumberTeam numbers, UserAdminService users, CurrentUser currentUser) {
         this.settings = settings;
+        this.numbers = numbers;
+        this.users = users;
         this.currentUser = currentUser;
     }
 
@@ -46,6 +56,19 @@ public class RepSettingsController {
     @GetMapping("/doctors")
     public ResponseEntity<List<Map<String, Object>>> doctors(Principal principal) {
         return ResponseEntity.ok(settings.doctorCatalogue(currentUser.require(principal)));
+    }
+
+    /** The tenant's numbers and who answers each (docs/plans/35-number-routing.md). No rep: open to every rep. */
+    @GetMapping("/numbers")
+    public ResponseEntity<List<NumberTeam.NumberRow>> numbers(Principal principal) {
+        return ResponseEntity.ok(numbers.list(currentUser.require(principal)));
+    }
+
+    /** Replaces the numbers a rep answers: their new leads come from these */
+    @PutMapping("/reps/{userId}/numbers")
+    public ResponseEntity<Void> numbers(@PathVariable UUID userId, @RequestBody NumbersRequest body, Principal principal) {
+        users.setNumbers(currentUser.require(principal), userId, body.numbers());
+        return ResponseEntity.noContent().build();
     }
 
     @PutMapping("/reps/{userId}/doctors")

@@ -36,10 +36,12 @@ public class RepSettingsService {
 
     private final JdbcTemplate jdbc;
     private final LeadAccess access;
+    private final NumberTeam numbers;
 
-    public RepSettingsService(JdbcTemplate jdbc, LeadAccess access) {
+    public RepSettingsService(JdbcTemplate jdbc, LeadAccess access, NumberTeam numbers) {
         this.jdbc = jdbc;
         this.access = access;
+        this.numbers = numbers;
     }
 
     /** Every skill in the tenant, for the manager's checklist */
@@ -54,7 +56,7 @@ public class RepSettingsService {
         return jdbc.queryForList("SELECT id, name, speciality FROM doctor WHERE active ORDER BY name");
     }
 
-    /** A rep's name, status, capacity, shifts, skills and doctors */
+    /** A rep's name, status, capacity, shifts, skills, doctors and numbers */
     public Map<String, Object> settings(UserRef caller, UUID userId) {
         access.requireManager(caller);
         List<Map<String, Object>> profile = jdbc.queryForList(
@@ -83,6 +85,7 @@ public class RepSettingsService {
         out.put("doctors", jdbc.queryForList(
                 "SELECT d.id, d.name, d.speciality FROM rep_doctor rd JOIN doctor d ON d.id = rd.doctor_id "
                         + "WHERE rd.user_id = ? ORDER BY d.name", userId));
+        out.put("numbers", numbers.numbersByUser().getOrDefault(userId, List.of()));
         return out;
     }
 

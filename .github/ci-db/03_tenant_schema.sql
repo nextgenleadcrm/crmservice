@@ -211,7 +211,7 @@ CREATE TABLE deals (                                 -- a lead is a deal in the 
     stage_id           uuid          NOT NULL REFERENCES pipeline_stages(id),
     contact_id         uuid          NOT NULL REFERENCES contacts(id),
     conversation_id    uuid          REFERENCES conversations(id),
-    branch_id          uuid          NOT NULL REFERENCES branch(id),   -- the branch the lead came in on; its routing pool is that branch's reps
+    branch_id          uuid          NOT NULL REFERENCES branch(id),   -- the lead's branch, for its doctor, appointments and reports; it does not pick the rep (rep_number does)
     entry_number       text,         -- the WhatsApp phone_number_id, or the ExoPhone in E.164, it came in on
     title              text          NOT NULL,       -- e.g. "Ravi Kumar · Product A"
     value              numeric(12,2) NOT NULL DEFAULT 0,
@@ -1090,3 +1090,16 @@ ALTER TABLE conversations ADD CONSTRAINT conversations_ai_paused_reason_check CH
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS ai_generated boolean NOT NULL DEFAULT false;              -- the agent sent it on its own
 ALTER TABLE alert DROP CONSTRAINT IF EXISTS alert_type_check;
 ALTER TABLE alert ADD CONSTRAINT alert_type_check CHECK (type IN ('QUEUE_WAIT', 'ESCALATION', 'INTEGRATION_ERROR', 'AI_EMERGENCY', 'AI_LIMIT'));
+
+-- The numbers a rep answers: a lead goes to the reps of the number it came in on (docs/plans/35-number-routing.md).
+-- A number with no active rep here is open to every rep. Removing a number from Settings removes its rows.
+CREATE TABLE IF NOT EXISTS rep_number (
+    user_id          uuid         NOT NULL REFERENCES common.users(id),
+    phone_number_id  text         REFERENCES whatsapp_config(phone_number_id) ON DELETE CASCADE,
+    exophone         text         REFERENCES exotel_config(exophone) ON DELETE CASCADE,
+    tenant_id        varchar(100) NOT NULL,
+    CONSTRAINT ck_rep_number_one CHECK (num_nonnulls(phone_number_id, exophone) = 1)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_rep_number_whatsapp ON rep_number(phone_number_id, user_id) WHERE phone_number_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_rep_number_exophone ON rep_number(exophone, user_id) WHERE exophone IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_rep_number_user ON rep_number(user_id);

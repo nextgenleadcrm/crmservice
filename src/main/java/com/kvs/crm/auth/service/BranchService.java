@@ -37,13 +37,16 @@ public class BranchService {
         this.users = users;
     }
 
-    /** The branches the caller works at (an admin: all of them). */
+    /** The branches the caller works at (an admin: all of them), and for a rep also those of their open leads, which come by number. */
     public List<Branch> list(UserRef caller) {
         Set<UUID> allowed = users.branchesOf(caller);
         String sql = "SELECT id::text AS id, code, name, address, phone, active FROM branch ORDER BY created_at";
         List<Branch> all = jdbc.query(sql, BranchService::row);
         if (allowed == null) {
             return all;
+        }
+        if (!caller.isManager()) {
+            allowed.addAll(jdbc.queryForList("SELECT DISTINCT branch_id FROM deals WHERE assigned_to = ? AND status = 'open'", UUID.class, caller.id()));
         }
         return all.stream().filter(b -> allowed.contains(UUID.fromString(b.id()))).toList();
     }

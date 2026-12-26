@@ -112,7 +112,7 @@ public class LeadController {
         return ResponseEntity.ok(queries.detail(caller, id, clock.instant()));
     }
 
-    /** Moves the lead to another branch: {branchId}. Re-routes it there when its owner doesn't work at that branch. */
+    /** Moves the lead to another branch: {branchId}. Its owner stays (docs/plans/35-number-routing.md). */
     public record BranchBody(UUID branchId) {
     }
 

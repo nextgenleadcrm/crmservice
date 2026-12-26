@@ -34,7 +34,7 @@ public class Deal extends TenantOwnedEntity {
     @Column(name = "conversation_id")
     private UUID conversationId;
 
-    /** The branch the lead came in on. Its routing pool is that branch's reps. */
+    /** The lead's branch: its doctor, appointments and reports. It does not pick the rep, entryNumber does (plan 35). */
     @Column(name = "branch_id", nullable = false)
     private UUID branchId;
 

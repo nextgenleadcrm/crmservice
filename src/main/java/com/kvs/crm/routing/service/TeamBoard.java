@@ -20,9 +20,11 @@ import java.util.UUID;
 public class TeamBoard {
 
     private final JdbcTemplate jdbc;
+    private final NumberTeam numbers;
 
-    public TeamBoard(JdbcTemplate jdbc) {
+    public TeamBoard(JdbcTemplate jdbc, NumberTeam numbers) {
         this.jdbc = jdbc;
+        this.numbers = numbers;
     }
 
     /** Everyone a lead can be assigned to: the reps on the board, then the tenant's active managers, who have no capacity */
@@ -89,6 +91,7 @@ public class TeamBoard {
                 Timestamp.from(now.minus(Duration.ofHours(1))), tenant());
 
         Map<UUID, List<Map<String, Object>>> branchesByUser = branchesByUser();
+        Map<UUID, List<Map<String, Object>>> numbersByUser = numbers.numbersByUser();
 
         List<Map<String, Object>> board = new ArrayList<>();
         for (Map<String, Object> r : rows) {
@@ -106,6 +109,7 @@ public class TeamBoard {
             m.put("load", capacity <= 0 ? null : active / capacity);
             m.put("newLastHour", ((Number) r.get("new_last_hour")).longValue());
             m.put("branches", branchesByUser.getOrDefault(id, List.of()));
+            m.put("numbers", numbersByUser.getOrDefault(id, List.of()));
             m.put("maxNewPerHour", r.get("max_new_per_hour"));
             m.put("oldestUnansweredSince", r.get("oldest_unanswered") == null ? null
                     : ((Timestamp) r.get("oldest_unanswered")).toInstant());
