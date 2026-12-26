@@ -16,7 +16,7 @@ import java.util.UUID;
 import static com.kvs.crm.routing.RoutingFixtures.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** The optional version of PUT /leads/{id}/order over HTTP: the same answer as PATCH /leads/{id} on a stale one */
+/** Over HTTP: the optional version of PUT /leads/{id}/order, with the same answer as PATCH /leads/{id} on a stale one, and clearing a follow-up */
 class LeadOrderHttpIT extends WithFakeExpo {
 
     @Autowired AuthService auth;
@@ -46,5 +46,22 @@ class LeadOrderHttpIT extends WithFakeExpo {
         assertThat(order.getBody()).isEqualTo(patch.getBody());
 
         assertThat(call(HttpMethod.PUT, path + "/order", token, Map.of("quantity", 3)).getBody().path("quantity").asInt()).isEqualTo(3);
+    }
+
+    @Test
+    void clearFollowUpTakesTheDateAwayAndANullDateKeepsIt() {
+        UUID lead = newLead(jdbc, null, null);
+        owns(jdbc, lead, RAVI);
+        String token = auth.login("ravi@acme.example.test", SEED_PASSWORD).accessToken();
+        String path = "/api/v1/leads/" + lead;
+
+        assertThat(call(HttpMethod.PATCH, path, token, Map.of("nextFollowUpAt", "2026-12-07T05:30:00Z")).getBody().path("nextFollowUpAt").asText())
+                .isEqualTo("2026-12-07T05:30:00Z");
+        java.util.Map<String, Object> nullDate = new java.util.HashMap<>();
+        nullDate.put("nextFollowUpAt", null);
+        assertThat(call(HttpMethod.PATCH, path, token, nullDate).getBody().path("nextFollowUpAt").isNull()).isFalse();
+        ResponseEntity<JsonNode> cleared = call(HttpMethod.PATCH, path, token, Map.of("clearFollowUp", true));
+        assertThat(cleared.getStatusCode().value()).isEqualTo(200);
+        assertThat(cleared.getBody().path("nextFollowUpAt").isNull()).isTrue();
     }
 }

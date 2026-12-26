@@ -23,21 +23,19 @@ import java.util.UUID;
 public class LoadCalculator {
 
     private final JdbcTemplate jdbc;
+    private final NumberTeam numbers;
 
-    public LoadCalculator(JdbcTemplate jdbc) {
+    public LoadCalculator(JdbcTemplate jdbc, NumberTeam numbers) {
         this.jdbc = jdbc;
-    }
-
-    /** Every active rep, whatever their branch: for the team board and the manager's views. */
-    public List<RepLoad> snapshot(Instant now) {
-        return snapshot(now, null);
+        this.numbers = numbers;
     }
 
     /**
-     * The reps who work at the branch (user_branch), or every rep when branchId is null. A lead is only ever routed to
-     * the reps of its own branch.
+     * The online reps who answer the number (NumberTeam), or every online rep when the number is open to all. A lead is only ever
+     * routed to the reps of the number it came in on; its branch does not matter (docs/plans/35-number-routing.md).
      */
-    public List<RepLoad> snapshot(Instant now, UUID branchId) {
+    public List<RepLoad> snapshot(Instant now, String entryNumber) {
+        NumberTeam.Team team = numbers.of(entryNumber);
         Set<UUID> inShift = inShift(now);
 
         Map<UUID, Set<String>> skills = new HashMap<>();
@@ -53,9 +51,7 @@ public class LoadCalculator {
                         + "FROM rep_profile p JOIN common.users u ON u.id = p.user_id "
                         // common.users holds every tenant's users: a rep_profile row left behind for a user who now belongs to
                         // another tenant must never put that user in this tenant's pool
-                        + "WHERE p.status = 'ONLINE' AND u.active AND u.role = 'REP' AND u.tenant_id = ? "
-                        + "AND (CAST(? AS uuid) IS NULL OR EXISTS (SELECT 1 FROM user_branch ub "
-                        + "WHERE ub.user_id = p.user_id AND ub.branch_id = CAST(? AS uuid)))",
+                        + "WHERE p.status = 'ONLINE' AND u.active AND u.role = 'REP' AND u.tenant_id = ?",
                 (rs, i) -> new Base(
                         rs.getObject("user_id", UUID.class),
                         rs.getInt("max_active_leads"),
@@ -64,11 +60,13 @@ public class LoadCalculator {
                         rs.getTimestamp("last_assigned_at") == null ? null : rs.getTimestamp("last_assigned_at").toInstant(),
                         rs.getInt("active_leads"),
                         rs.getInt("new_last_hour")),
-                Timestamp.from(now.minus(Duration.ofHours(1))), tenant(),
-                branchId == null ? null : branchId.toString(), branchId == null ? null : branchId.toString());
+                Timestamp.from(now.minus(Duration.ofHours(1))), tenant());
 
         List<RepLoad> loads = new ArrayList<>();
         for (Base b : bases) {
+            if (!team.has(b.userId())) {
+                continue;
+            }
             loads.add(new RepLoad(b.userId(), b.maxActive(), b.weight(), b.activeLeads(), b.newLastHour(),
                     b.maxNewPerHour(), b.lastAssignedAt(), skills.getOrDefault(b.userId(), Set.of()),
                     inShift.contains(b.userId())));

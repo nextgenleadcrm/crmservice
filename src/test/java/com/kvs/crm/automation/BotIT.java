@@ -309,8 +309,8 @@ class BotIT {
             assertThat(step()).isEqualTo("DONE");
             assertThat(branchOf("deals", deal)).isEqualTo(second);
             assertThat(branchOf("conversations", conversation)).isEqualTo(second);
-            // Nobody works at the new branch, so the lead waits in the queue instead of going to a Main branch rep
-            assertThat(owner()).isNull();
+            // Nobody works at the new branch, but the reps come from the lead's number, not its branch (plan 35)
+            assertThat(owner()).isNotNull();
         });
     }
 

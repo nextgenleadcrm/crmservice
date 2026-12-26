@@ -108,7 +108,7 @@ class WhatsAppCallIT {
         assertThat(jdbc.queryForObject("SELECT assigned_to FROM " + SCHEMA + ".deals WHERE id = ?", UUID.class, deal)).isNull();
         assertThat(jdbc.queryForObject("SELECT c.name FROM " + SCHEMA + ".contacts c JOIN " + SCHEMA + ".deals d ON d.contact_id = c.id WHERE d.id = ?",
                 String.class, deal)).isEqualTo("Caller Test");
-        // every rep is online and at the main branch, so a rep sees it ringing with the offer
+        // every rep is online and the number is open to all, so a rep sees it ringing with the offer
         var ringing = TenantContext.callAs(TENANT, () -> calls.ringing(REP_RAVI));
         assertThat(ringing).hasSize(1);
         assertThat(ringing.get(0).get("sdp")).isEqualTo("v=0 offer");
@@ -135,6 +135,26 @@ class WhatsAppCallIT {
         events.clear();
         connect("wacid.A4");
         assertThat(rung()).contains(RAVI, MEENA);
+    }
+
+    /** Plan 35: a call on a number rings the reps who answer it, and only they may take it */
+    @Test
+    void aCallRingsAndIsAnsweredOnlyByTheRepsOfItsNumber() throws Exception {
+        tenantNumber(jdbc, PNID, false);
+        try {
+            jdbc.update("INSERT INTO " + SCHEMA + ".rep_number (user_id, phone_number_id, tenant_id) VALUES (?, ?, ?)", MEENA, PNID, TENANT);
+            events.clear();
+            connect("wacid.N1");
+
+            assertThat(rung()).contains(MEENA).doesNotContain(RAVI);
+            assertThat(TenantContext.callAs(TENANT, () -> calls.ringing(REP_RAVI))).isEmpty();
+            assertThat(TenantContext.callAs(TENANT, () -> calls.ringing(REP_MEENA))).hasSize(1);
+            assertThatThrownBy(() -> TenantContext.callAs(TENANT, () -> calls.answer(REP_RAVI, "wacid.N1", "v=0 answer")))
+                    .isInstanceOf(ApiException.class).extracting("code").isEqualTo("not_your_call");
+        } finally {
+            jdbc.update("DELETE FROM " + SCHEMA + ".whatsapp_config WHERE phone_number_id = ?", PNID);
+            jdbc.update("DELETE FROM common.channel_number WHERE external_id = ?", PNID);
+        }
     }
 
     /** The app makes a rep ONLINE, but a WhatsApp call rings only in the web app (plan 32, §8) */

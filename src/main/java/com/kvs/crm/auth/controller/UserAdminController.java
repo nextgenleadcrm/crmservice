@@ -32,7 +32,7 @@ import java.util.UUID;
 public class UserAdminController {
 
     public record AddUserRequest(String name, String email, String phone, String role, Integer maxActiveLeads,
-                                 Integer maxNewPerHour, String weight, List<UUID> branchIds) {
+                                 Integer maxNewPerHour, String weight, List<UUID> branchIds, List<String> numbers) {
     }
 
     public record PasswordChangeRequest(String currentPassword, String newPassword) {
@@ -61,7 +61,7 @@ public class UserAdminController {
         NewUser added = users.addUser(caller, body.name(), body.email(), body.phone(), body.role(),
                 body.maxActiveLeads() == null ? 30 : body.maxActiveLeads(),
                 body.maxNewPerHour() == null ? 8 : body.maxNewPerHour(),
-                body.weight(), body.branchIds());
+                body.weight(), body.branchIds(), body.numbers());
         // The tenant's own sign-in address goes with the one-time password, so it can be given to the new person (plan 25)
         Map<String, Object> answer = new LinkedHashMap<>();
         answer.put("userId", added.userId());

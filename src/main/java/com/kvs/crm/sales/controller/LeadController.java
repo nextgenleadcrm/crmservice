@@ -25,9 +25,9 @@ import java.util.UUID;
 @RequestMapping("/api/v1/leads")
 public class LeadController {
 
-    /** A partial update: fields left out are not changed */
+    /** A partial update: fields left out are not changed. clearFollowUp true takes the follow-up date away: the follow-up is done. */
     public record LeadPatch(String stage, String status, String lostReason, BigDecimal value, String product,
-                            Instant nextFollowUpAt, String notes, Integer version) {
+                            Instant nextFollowUpAt, String notes, Integer version, Boolean clearFollowUp) {
     }
 
     private final LeadQueryService queries;
@@ -89,7 +89,7 @@ public class LeadController {
     public ResponseEntity<Object> patch(@PathVariable UUID id, @RequestBody LeadPatch body, Principal principal) {
         UserRef caller = currentUser.require(principal);
         stages.patch(caller, id, new LeadStageService.Patch(body.stage(), body.status(), body.lostReason(), body.value(),
-                body.product(), body.nextFollowUpAt(), body.notes(), body.version()), clock.instant());
+                body.product(), body.nextFollowUpAt(), body.notes(), body.version(), Boolean.TRUE.equals(body.clearFollowUp())), clock.instant());
         return ResponseEntity.ok(queries.detail(caller, id, clock.instant()));
     }
 
@@ -112,7 +112,7 @@ public class LeadController {
         return ResponseEntity.ok(queries.detail(caller, id, clock.instant()));
     }
 
-    /** Moves the lead to another branch: {branchId}. Re-routes it there when its owner doesn't work at that branch. */
+    /** Moves the lead to another branch: {branchId}. Its owner stays (docs/plans/35-number-routing.md). */
     public record BranchBody(UUID branchId) {
     }
 

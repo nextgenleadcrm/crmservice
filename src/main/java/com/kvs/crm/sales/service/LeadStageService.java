@@ -30,9 +30,14 @@ public class LeadStageService {
             "QUALIFIED", Set.of("FOLLOW_UP"),
             "FOLLOW_UP", Set.of("QUALIFIED"));
 
-    /** Fields to change. Null means leave as it is. */
+    /** Fields to change. Null means leave as it is, so the follow-up date is taken away by clearFollowUp. */
     public record Patch(String stage, String status, String lostReason, BigDecimal value, String product,
-                        Instant nextFollowUpAt, String notes, Integer version) {
+                        Instant nextFollowUpAt, String notes, Integer version, boolean clearFollowUp) {
+
+        public Patch(String stage, String status, String lostReason, BigDecimal value, String product,
+                     Instant nextFollowUpAt, String notes, Integer version) {
+            this(stage, status, lostReason, value, product, nextFollowUpAt, notes, version, false);
+        }
     }
 
     private record Current(String status, String stage, int version) {
@@ -56,6 +61,9 @@ public class LeadStageService {
     @Transactional
     public void patch(UserRef caller, UUID dealId, Patch p, Instant now) {
         access.requireView(caller, dealId);
+        if (p.clearFollowUp() && p.nextFollowUpAt() != null) {
+            throw ApiException.badRequest("follow_up_both", "Send a follow-up date or clearFollowUp, not both");
+        }
         Current current = jdbc.queryForObject(
                 "SELECT d.status, d.version, s.code AS stage FROM deals d JOIN pipeline_stages s ON s.id = d.stage_id WHERE d.id = ?",
                 (rs, i) -> new Current(rs.getString("status"), rs.getString("stage"), rs.getInt("version")), dealId);
@@ -123,10 +131,11 @@ public class LeadStageService {
                 "UPDATE deals SET status = ?, stage_id = ?, lost_reason = ?, "
                         + "closed_at = CASE WHEN CAST(? AS boolean) THEN CAST(? AS timestamptz) ELSE NULL END, "
                         + "value = COALESCE(?, value), product = COALESCE(?, product), notes = COALESCE(?, notes), "
-                        + "next_follow_up_at = COALESCE(?, next_follow_up_at), version = version + 1, updated_at = ? "
+                        + "next_follow_up_at = CASE WHEN CAST(? AS boolean) THEN NULL ELSE COALESCE(CAST(? AS timestamptz), next_follow_up_at) END, "
+                        + "version = version + 1, updated_at = ? "
                         + "WHERE id = ? AND version = ?",
                 status, stageId, lostReason, closing, at,
-                p.value(), p.product(), p.notes(), p.nextFollowUpAt() == null ? null : Timestamp.from(p.nextFollowUpAt()),
+                p.value(), p.product(), p.notes(), p.clearFollowUp(), p.nextFollowUpAt() == null ? null : Timestamp.from(p.nextFollowUpAt()),
                 at, dealId, current.version());
         if (updated == 0) {
             throw ApiException.conflict("version_conflict", "The lead changed since you opened it. Reload and try again.");
