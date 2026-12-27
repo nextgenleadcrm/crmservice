@@ -97,8 +97,8 @@ public class RoutingEngine {
     }
 
     /**
-     * Starts the first-reply deadline of a lead again when somebody gets it outside the engine (a manager's assignment, an answered
-     * call). The old one may have passed in the queue, and the next tick would take the lead away again. A lead without a deadline
+     * Starts the first-reply deadline of a lead again when somebody gets it outside the engine (a manager's assignment).
+     * The old one may have passed in the queue, and the next tick would take the lead away again. A lead without a deadline
      * (never routed, escalated, or answered) gets none here, so the tick leaves it with the person a manager chose.
      */
     public void restartSla(UUID dealId, Instant now) {

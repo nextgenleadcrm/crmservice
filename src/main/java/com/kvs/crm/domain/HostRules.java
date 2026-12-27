@@ -91,6 +91,11 @@ public class HostRules {
         return new Check(Verdict.WRONG_DOMAIN, urls.appOrigin(tenantId));
     }
 
+    /** The tenant's own web address, or null when its people use the platform host. */
+    public String ownAddress(String tenantId) {
+        return domains.hasActiveDomain(tenantId) ? urls.appOrigin(tenantId) : null;
+    }
+
     /** Logs a mismatch, and returns true when the request must be refused (mode enforce). */
     public boolean refuses(Check check, String host, String tenantId) {
         if (check.verdict() == Verdict.OK || mode == Mode.OFF) {

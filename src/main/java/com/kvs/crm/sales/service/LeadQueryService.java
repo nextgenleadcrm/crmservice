@@ -61,6 +61,11 @@ public class LeadQueryService {
                     + "(SELECT m.sender_type FROM messages m WHERE m.conversation_id = d.conversation_id "
                     + "ORDER BY m.created_at DESC, (m.sender_type = 'customer') LIMIT 1) AS last_sender, "
                     + "d.entry_number, b.id AS branch_id, b.name AS branch_name, "
+                    // The oldest open call-back (CallbackTasks), for Tasks. A call lead nobody answered and with no
+                    // missed-call row yet is one too, unless it has a follow-up date: the rule the apps had before callbackAt
+                    + "COALESCE((SELECT min(t.created_at) FROM task t WHERE t.deal_id = d.id AND t.type = 'CALLBACK' AND t.done_at IS NULL), "
+                    + "CASE WHEN upper(d.channel) = 'CALL' AND d.first_response_at IS NULL AND d.next_follow_up_at IS NULL "
+                    + "AND NOT EXISTS (SELECT 1 FROM task t WHERE t.deal_id = d.id AND t.type = 'CALLBACK') THEN d.created_at END) AS callback_at, "
                     // The number the lead came in on, for people: its label, else its phone (docs/plans/10-multiple-numbers.md)
                     + ENTRY_LABEL + " AS entry_label, "
                     + "COALESCE(wn.display_phone, xn.exophone) AS entry_phone, "
@@ -321,6 +326,7 @@ public class LeadQueryService {
         m.put("assignedTo", rs.getObject("assigned_to", UUID.class));
         m.put("lostReason", rs.getString("lost_reason"));
         m.put("nextFollowUpAt", instant(rs.getTimestamp("next_follow_up_at")));
+        m.put("callbackAt", instant(rs.getTimestamp("callback_at")));
         m.put("firstResponseAt", instant(rs.getTimestamp("first_response_at")));
         m.put("version", rs.getInt("version"));
         m.put("conversationId", rs.getObject("conversation_id", UUID.class));

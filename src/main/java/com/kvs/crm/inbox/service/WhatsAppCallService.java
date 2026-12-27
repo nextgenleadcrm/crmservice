@@ -19,6 +19,7 @@ import com.kvs.crm.notification.service.LiveHub;
 import com.kvs.crm.routing.service.NumberTeam;
 import com.kvs.crm.routing.service.RoutingEngine;
 import com.kvs.crm.routing.service.RoutingTick;
+import com.kvs.crm.sales.service.CallbackTasks;
 import com.kvs.crm.sales.service.LeadBranch;
 import com.kvs.crm.sales.service.LeadService;
 import com.kvs.crm.web.ApiException;
@@ -69,13 +70,15 @@ public class WhatsAppCallService {
     private final TemplateBindings bindings;
     private final LiveHub hub;
     private final MobileSessions mobileSessions;
+    private final CallbackTasks callbacks;
 
     public WhatsAppCallService(JdbcTemplate jdbc, ContactService contacts, ConversationService conversations, LeadService leads,
                                LeadBranch leadBranch, RoutingEngine routing, NumberTeam numbers, MetaGraph meta, ChannelSettings settings,
                                ApplicationEventPublisher events, Clock clock,
                                com.kvs.crm.channel.service.ContactMessenger messenger, com.kvs.crm.channel.service.SendingNumber sendingNumber,
                                com.kvs.crm.channel.service.TemplateService templates, TemplateBindings bindings,
-                               LiveHub hub, MobileSessions mobileSessions) {
+                               LiveHub hub, MobileSessions mobileSessions, CallbackTasks callbacks) {
+        this.callbacks = callbacks;
         this.hub = hub;
         this.mobileSessions = mobileSessions;
         this.messenger = messenger;
@@ -245,6 +248,7 @@ public class WhatsAppCallService {
         if (owner == null) {
             takeLead(c.dealId(), caller.id(), now);
         }
+        replied(c, now);
         ring(c.dealId(), "call.taken", Map.of("callId", callId, "dealId", c.dealId(), "answeredBy", caller.id()));
         return Map.of("callId", callId, "dealId", c.dealId(), "conversationId", c.conversationId());
     }
@@ -492,6 +496,7 @@ public class WhatsAppCallService {
         Instant now = clock.instant();
         if ("ACCEPTED".equals(state) && "RINGING".equals(c.status())) {
             jdbc.update("UPDATE whatsapp_call SET status = 'ANSWERED', answered_at = ? WHERE id = ?", Timestamp.from(now), id);
+            replied(c, now);
         } else if ("REJECTED".equals(state) && "RINGING".equals(c.status())) {
             jdbc.update("UPDATE whatsapp_call SET status = 'DECLINED', ended_at = ? WHERE id = ?", Timestamp.from(now), id);
             tell(c, "call.ended", Map.of("callId", id, "dealId", c.dealId(), "reason", "declined"));
@@ -585,6 +590,12 @@ public class WhatsAppCallService {
         return numbers.ofLead(dealId).has(caller.id());
     }
 
+    /** A call that was picked up, in or out, is the first reply, as an answered phone call is: the reply timer stops */
+    private void replied(Call c, Instant now) {
+        leads.recordFirstResponse(c.conversationId(), now).ifPresent(routing::stopSla);
+        callbacks.answered(c.dealId(), now);
+    }
+
     /** The person who answers an unowned lead's call takes the lead, as with an answered Exotel call */
     private void takeLead(UUID dealId, UUID to, Instant now) {
         Timestamp at = Timestamp.from(now);
@@ -592,7 +603,6 @@ public class WhatsAppCallService {
         jdbc.update("UPDATE conversations SET assigned_agent_id = ?, updated_at = ? WHERE id = (SELECT conversation_id FROM deals WHERE id = ?)",
                 to, at, dealId);
         jdbc.update("UPDATE lead_routing SET assigned_at = ?, queued_at = NULL WHERE deal_id = ?", at, dealId);
-        routing.restartSla(dealId, now);
         jdbc.update("INSERT INTO assignment (tenant_id, deal_id, from_user_id, to_user_id, reason, note, created_at) "
                 + "VALUES (?, ?, NULL, ?, 'CALL_ANSWERED', 'Answered the WhatsApp call', ?)", tenant(), dealId, to, at);
         events.publishEvent(LiveEvent.toRep(tenant(), to, "lead.assigned", Map.of("dealId", dealId)));

@@ -31,9 +31,12 @@ public class LeadService {
     private final PipelineStageRepository stages;
     private final DealRepository deals;
     private final ConversationAgent agent;
+    private final CallbackTasks callbacks;
 
-    public LeadService(PipelineRepository pipelines, PipelineStageRepository stages, DealRepository deals, ConversationAgent agent) {
+    public LeadService(PipelineRepository pipelines, PipelineStageRepository stages, DealRepository deals, ConversationAgent agent,
+                       CallbackTasks callbacks) {
         this.agent = agent;
+        this.callbacks = callbacks;
         this.pipelines = pipelines;
         this.stages = stages;
         this.deals = deals;
@@ -75,7 +78,8 @@ public class LeadService {
     }
 
     /**
-     * A rep's first reply to the contact's open lead: stamps first_response_at and moves the lead from NEW to CONTACTED.
+     * A person's reply to the contact's open lead (or an answered call). The first one stamps first_response_at and moves
+     * the lead from NEW to CONTACTED; every one ends the lead's call-backs made up to then.
      * Returns the lead's ID so the caller can stop its SLA clock. Empty when the contact has no open lead.
      */
     @Transactional
@@ -97,6 +101,7 @@ public class LeadService {
                 deal.setUpdatedAt(now);
                 deals.saveAndFlush(deal);
             }
+            callbacks.answered(deal.getId(), now);
             return deal.getId();
         });
     }

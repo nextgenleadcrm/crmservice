@@ -1,8 +1,10 @@
 package com.kvs.crm.sales.controller;
 
 import com.kvs.crm.auth.service.UserDirectory.UserRef;
+import com.kvs.crm.sales.service.CallbackTasks;
 import com.kvs.crm.sales.service.LeadQueryService;
 import com.kvs.crm.sales.service.LeadStageService;
+import com.kvs.crm.web.ApiException;
 import com.kvs.crm.web.CurrentUser;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -19,6 +21,7 @@ import java.math.BigDecimal;
 import java.security.Principal;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.Map;
 import java.util.UUID;
 
 @RestController
@@ -35,9 +38,11 @@ public class LeadController {
     private final com.kvs.crm.sales.service.LeadMoveService moves;
     private final CurrentUser currentUser;
     private final Clock clock;
+    private final CallbackTasks callbacks;
 
     public LeadController(LeadQueryService queries, LeadStageService stages, com.kvs.crm.sales.service.LeadMoveService moves,
-                          CurrentUser currentUser, Clock clock) {
+                          CurrentUser currentUser, Clock clock, CallbackTasks callbacks) {
+        this.callbacks = callbacks;
         this.moves = moves;
         this.queries = queries;
         this.stages = stages;
@@ -90,6 +95,27 @@ public class LeadController {
         UserRef caller = currentUser.require(principal);
         stages.patch(caller, id, new LeadStageService.Patch(body.stage(), body.status(), body.lostReason(), body.value(),
                 body.product(), body.nextFollowUpAt(), body.notes(), body.version(), Boolean.TRUE.equals(body.clearFollowUp())), clock.instant());
+        return ResponseEntity.ok(queries.detail(caller, id, clock.instant()));
+    }
+
+    /** The Done button of a call-back under Tasks. Answers {doneAt}, for Undo. */
+    @PostMapping("/{id}/callback/done")
+    public ResponseEntity<Object> callbackDone(@PathVariable UUID id, Principal principal) {
+        UserRef caller = currentUser.require(principal);
+        return ResponseEntity.ok(Map.of("doneAt", callbacks.done(caller, id, clock.instant())));
+    }
+
+    /** {doneAt} as callback/done answered it */
+    public record CallbackUndo(Instant doneAt) {
+    }
+
+    @PostMapping("/{id}/callback/undo")
+    public ResponseEntity<Object> callbackUndo(@PathVariable UUID id, @RequestBody CallbackUndo body, Principal principal) {
+        UserRef caller = currentUser.require(principal);
+        if (body == null || body.doneAt() == null) {
+            throw ApiException.badRequest("done_at_required", "Send the doneAt that Done answered");
+        }
+        callbacks.undo(caller, id, body.doneAt());
         return ResponseEntity.ok(queries.detail(caller, id, clock.instant()));
     }
 

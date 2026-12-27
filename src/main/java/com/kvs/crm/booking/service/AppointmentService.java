@@ -164,10 +164,11 @@ public class AppointmentService {
 
     /**
      * Confirms, cancels, or marks attended or no-show. Cancel and no-show send the lead to Follow-up with a task for
-     * its owner. Attended wins the lead at the doctor's fee.
+     * its owner. Attended wins the lead at the doctor's fee. Returns true when the customer was to be told of a
+     * cancellation and the message could not be sent.
      */
     @Transactional
-    public void changeStatus(UserRef caller, UUID appointmentId, StatusRequest r) {
+    public boolean changeStatus(UserRef caller, UUID appointmentId, StatusRequest r) {
         Instant now = clock.instant();
         Appt appt = lockAppointment(appointmentId);
         access.requireView(caller, appt.dealId());
@@ -186,11 +187,12 @@ public class AppointmentService {
                 + "updated_at = ? WHERE id = ?", target, blankToNull(r.cancelReason()), Timestamp.from(now), appointmentId);
         event(tenant, appointmentId, target, caller.id(), blankToNull(r.cancelReason()), now);
         switch (target) {
-            case "CANCELLED", "NO_SHOW" -> outcomes.needsRebook(appt.dealId(), now);
+            case "CANCELLED", "NO_SHOW" -> outcomes.needsRebook(appt.dealId(), hasUpcoming(appt.dealId(), now), now);
             case "COMPLETED" -> outcomes.converted(appt.dealId(), doctorFee(appt.doctorId()), now);
             default -> {
             }
         }
+        boolean notTold = false;
         if ("CANCELLED".equals(target) && Boolean.TRUE.equals(r.notifyCustomer())) {
             UUID contactId = jdbc.queryForObject("SELECT contact_id FROM appointment WHERE id = ?", UUID.class, appointmentId);
             Instant startAt = jdbc.queryForObject("SELECT start_at FROM appointment WHERE id = ?", Timestamp.class, appointmentId).toInstant();
@@ -198,9 +200,20 @@ public class AppointmentService {
             String failure = notifier.failure(Use.CANCELLED, new Booking(contactId, appointmentId, doctorName, startAt));
             if (failure != null) {
                 event(tenant, appointmentId, "NOTIFY_FAILED", null, notifier.templateName(Use.CANCELLED) + ": " + failure, now);
+                notTold = true;
             }
         }
         publishChange(tenant, appt.dealId(), "appointment.changed", appointmentId, target);
+        return notTold;
+    }
+
+    /**
+     * Whether the message that went with a new booking or a moved one could not be sent. The appointment is saved all the
+     * same, so the caller must say that the customer was not told. Only for an id that book or reschedule just returned.
+     */
+    public boolean notifyFailed(UUID appointmentId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM appointment_event "
+                + "WHERE appointment_id = ? AND type = 'NOTIFY_FAILED')", Boolean.class, appointmentId));
     }
 
     /** Live appointments of one lead, newest first, for the lead's drawer */
@@ -329,10 +342,14 @@ public class AppointmentService {
         }
     }
 
-    private void requireNoUpcoming(UUID dealId, Instant now) {
+    private boolean hasUpcoming(UUID dealId, Instant now) {
         Integer count = jdbc.queryForObject("SELECT count(*) FROM appointment WHERE deal_id = ? AND status IN ('BOOKED','CONFIRMED') "
                 + "AND start_at >= ?", Integer.class, dealId, Timestamp.from(now));
-        if (count != null && count > 0) {
+        return count != null && count > 0;
+    }
+
+    private void requireNoUpcoming(UUID dealId, Instant now) {
+        if (hasUpcoming(dealId, now)) {
             throw ApiException.conflict("ALREADY_BOOKED", "This lead already has an upcoming appointment. Reschedule it instead.");
         }
     }

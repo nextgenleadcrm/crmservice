@@ -252,6 +252,7 @@ CREATE TABLE task (
     created_at  timestamptz  NOT NULL DEFAULT now()
 );
 CREATE INDEX ix_task_owner_due ON task(owner_id, due_at) WHERE done_at IS NULL;
+CREATE INDEX IF NOT EXISTS ix_task_deal ON task(deal_id);   -- a lead's open call-back (release 2.19)
 
 -- ===== routing: state and history per lead =====
 CREATE TABLE lead_routing (
