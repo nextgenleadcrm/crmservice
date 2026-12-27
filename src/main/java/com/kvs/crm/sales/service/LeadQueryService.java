@@ -155,9 +155,10 @@ public class LeadQueryService {
             order = " ORDER BY " + EMERGENCY_FIRST + ", " + column["desc".equalsIgnoreCase(query.dir()) ? 1 : 0]
                     + ", cv.last_message_at DESC NULLS LAST, d.id";
         } else if ("recent".equals(query.sort())) {
-            order = " ORDER BY cv.last_message_at DESC NULLS LAST, lr.sla_due_at NULLS LAST";
+            // d.id last: it is unique, so a client reading page by page never gets a lead twice or misses one
+            order = " ORDER BY cv.last_message_at DESC NULLS LAST, lr.sla_due_at NULLS LAST, d.id";
         } else {
-            order = " ORDER BY lr.sla_due_at NULLS LAST, cv.last_message_at DESC NULLS LAST";
+            order = " ORDER BY lr.sla_due_at NULLS LAST, cv.last_message_at DESC NULLS LAST, d.id";
         }
         List<Map<String, Object>> rows = jdbc.query(
                 ROW_SQL + filter.sql() + order + " LIMIT ? OFFSET ?",
