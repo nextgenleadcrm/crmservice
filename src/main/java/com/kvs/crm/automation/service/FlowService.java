@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.kvs.core.tenancy.TenantContext;
+import com.kvs.crm.business.BusinessSettings;
 import com.kvs.crm.auth.service.LeadAccess;
 import com.kvs.crm.auth.service.UserDirectory.UserRef;
 import com.kvs.crm.ai.config.AiConfigService;
@@ -108,12 +109,15 @@ public class FlowService {
     private final FlowSettingsService flowSettings;
     private final ObjectMapper json;
     private final Clock clock;
+    private final BusinessSettings business;
     private final FlowEngine engine;
     private final FlowMedia media;
     private final AiConfigService ai;
 
     public FlowService(JdbcTemplate jdbc, LeadAccess access, BotSettingsService botSettings, FlowSettingsService flowSettings,
-                       ObjectMapper json, Clock clock, FlowEngine engine, FlowMedia media, AiConfigService ai) {
+                       ObjectMapper json, Clock clock, FlowEngine engine, FlowMedia media, AiConfigService ai,
+                       BusinessSettings business) {
+        this.business = business;
         this.ai = ai;
         this.engine = engine;
         this.media = media;
@@ -465,7 +469,7 @@ public class FlowService {
         Map<String, ObjectNode> n = new java.util.LinkedHashMap<>();
         n.put("start", step("start").put("next", "ask_doctor"));
         n.put("ask_doctor", step("send_list").put("source", "doctors").put("save_to", "lead.doctor").put("when_one", "pick")
-                .put("text", "Which doctor would you like to see?").put("button_label", "Choose")
+                .put("text", business.ask("Which doctor would you like to see?", "Who would you like to see?")).put("button_label", "Choose")
                 .put("next", "ask_day").put("empty_next", "no_slots"));
         n.put("ask_day", step("send_list").put("source", "days").put("save_to", "vars.day")
                 .put("text", "Which day would you like to visit?").put("button_label", "Choose")

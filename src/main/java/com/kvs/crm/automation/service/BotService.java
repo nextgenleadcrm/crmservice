@@ -1,6 +1,7 @@
 package com.kvs.crm.automation.service;
 
 import com.kvs.core.tenancy.TenantContext;
+import com.kvs.crm.business.BusinessSettings;
 import com.kvs.crm.channel.service.ContactMessenger;
 import com.kvs.crm.routing.service.RoutingEngine;
 import com.kvs.crm.sales.service.LeadBranch;
@@ -34,6 +35,8 @@ public class BotService {
     static final int MAX_BRANCH_ROWS = 10;
     static final int MAX_DOCTOR_ROWS = 10;
     static final String DOCTOR_QUESTION = "Which doctor would you like to see?";
+    /** The question for a business that is not a hospital (docs/plans/40-business-type.md) */
+    static final String PERSON_QUESTION = "Who would you like to see?";
     static final String CHOOSE = "Choose";
     static final String CHOOSE_HI = "चुनें";
 
@@ -53,9 +56,11 @@ public class BotService {
     private final LeadBranch leadBranch;
     private final FlowEngine flows;
     private final FlowSettingsService flowSettings;
+    private final BusinessSettings business;
 
     public BotService(JdbcTemplate jdbc, ContactMessenger messenger, RoutingEngine routing, BotSettingsService settings,
-                      LeadBranch leadBranch, FlowEngine flows, FlowSettingsService flowSettings) {
+                      LeadBranch leadBranch, FlowEngine flows, FlowSettingsService flowSettings, BusinessSettings business) {
+        this.business = business;
         this.flows = flows;
         this.flowSettings = flowSettings;
         this.leadBranch = leadBranch;
@@ -235,7 +240,8 @@ public class BotService {
                     rows.get(0).get("id").substring("doc:".length()), Timestamp.from(now), session.dealId());
             return Ask.SKIPPED;
         }
-        return sendList(session, now, "ASK_DOCTOR", question(session, DOCTOR_QUESTION, DOCTOR_QUESTION, FlowSettingsService.DOCTOR_QUESTION_HI),
+        String en = business.ask(DOCTOR_QUESTION, PERSON_QUESTION);
+        return sendList(session, now, "ASK_DOCTOR", question(session, en, en, business.ask(FlowSettingsService.DOCTOR_QUESTION_HI, FlowSettingsService.PERSON_QUESTION_HI)),
                 rows, "doctor");
     }
 

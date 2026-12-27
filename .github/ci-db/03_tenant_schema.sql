@@ -663,11 +663,13 @@ CREATE TABLE channel_secret (
 
 -- ===== tenant settings that are not secrets: the WhatsApp Billing tab's two switches (docs/plans/18-second-tenant.md, B2)
 -- and whether leads can be Buy leads (lead_buy_enabled, docs/plans/22-buy-switch.md; no row = on), and the languages of the booking messages
--- (window_message_languages, codes with commas, WindowMessages; no row = en,hi,ne) =====
+-- (window_message_languages, codes with commas, WindowMessages; no row = en,hi,ne), and the kind of business with the word for the
+-- people booked (business_type, booking_word, docs/plans/40-business-type.md; no row = hospital and doctor) =====
 -- Each tenant chooses its own, so they sit in its schema. The service's public address is not here: it is one value for the
 -- whole platform, in common.platform_setting.
 CREATE TABLE tenant_setting (
-    name        text        PRIMARY KEY CHECK (name IN ('billing_template_outside_window', 'billing_spend_alert', 'lead_buy_enabled', 'brand_logo_key', 'window_message_languages')),
+    name        text        PRIMARY KEY CHECK (name IN ('billing_template_outside_window', 'billing_spend_alert', 'lead_buy_enabled', 'brand_logo_key', 'window_message_languages',
+                                                             'business_type', 'booking_word')),
     value       text        NOT NULL,
     updated_by  uuid        NOT NULL,
     updated_at  timestamptz NOT NULL DEFAULT now()
