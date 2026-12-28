@@ -40,13 +40,16 @@ public class TemplateImages {
     private final ChannelSettings settings;
     private final Clock clock;
     private final MediaUploads uploads;
+    private final MetaPlatformApp platform;
 
-    public TemplateImages(JdbcTemplate jdbc, MetaGraph graph, ChannelSettings settings, Clock clock, MediaUploads uploads) {
+    public TemplateImages(JdbcTemplate jdbc, MetaGraph graph, ChannelSettings settings, Clock clock, MediaUploads uploads,
+                          MetaPlatformApp platform) {
         this.jdbc = jdbc;
         this.graph = graph;
         this.settings = settings;
         this.clock = clock;
         this.uploads = uploads;
+        this.platform = platform;
     }
 
     /** JPG or PNG by the file's first bytes (not its name), or null */
@@ -114,14 +117,27 @@ public class TemplateImages {
                 templateId).stream().findFirst();
     }
 
-    /** Meta's handle for the review sample. Needs the app's id, saved in Settings → WhatsApp. */
-    String reviewHandle(String token, Image image) {
-        String appId = settings.appState().appId();
+    /**
+     * Meta's handle for the review sample. The app is the one the sending number belongs to: the platform app for a number
+     * connected with Connect with Meta (its id comes from the environment), else the tenant's own App ID from Settings → WhatsApp.
+     */
+    String reviewHandle(String token, String phoneNumberId, Image image) {
+        String appId = reviewAppId(phoneNumberId);
         if (appId == null || appId.isBlank()) {
-            throw ApiException.badRequest("no_app_id",
-                    "Save the App ID in Settings → WhatsApp first: Meta needs it to take the picture for review");
+            throw ApiException.badRequest("no_app_id", platformNumber(phoneNumberId)
+                    ? "The platform's Meta app id is not set on the server: Meta needs it to take the picture for review"
+                    : "Save the App ID in Settings → WhatsApp first: Meta needs it to take the picture for review");
         }
         return graph.uploadSample("template_image", token, appId, image.fileName(), image.contentType(), image.bytes());
+    }
+
+    private String reviewAppId(String phoneNumberId) {
+        return platformNumber(phoneNumberId) ? platform.appId() : settings.appState().appId();
+    }
+
+    private boolean platformNumber(String phoneNumberId) {
+        return jdbc.queryForList("SELECT meta_app FROM common.channel_number WHERE provider = 'WHATSAPP' AND external_id = ?",
+                        String.class, phoneNumberId).stream().anyMatch(MetaAppKind.PLATFORM::equals);
     }
 
     /**

@@ -435,7 +435,7 @@ public class TemplateService {
         Sender sender = senderFor(t.wabaId()).orElseThrow(() -> ApiException.badRequest("no_number",
                 "The number for this template's WhatsApp account is not saved any more"));
         String token = tokenFor(sender);
-        String handle = t.mediaHeader() ? images.reviewHandle(token, images.get(id).orElseThrow()) : null;
+        String handle = t.mediaHeader() ? images.reviewHandle(token, sender.phoneNumberId(), images.get(id).orElseThrow()) : null;
         List<Map<String, Object>> components = components(t, handle);
         String metaId;
         if (t.metaId() != null && "REJECTED".equals(t.status())) {
