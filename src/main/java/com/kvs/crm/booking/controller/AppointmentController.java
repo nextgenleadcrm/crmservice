@@ -81,19 +81,26 @@ public class AppointmentController {
     @PostMapping("/appointments")
     public ResponseEntity<Map<String, Object>> book(@RequestBody BookRequest body, Principal principal) {
         UUID id = appointments.book(currentUser.require(principal), body);
-        return ResponseEntity.status(HttpStatus.CREATED).body(Map.of("id", id));
+        return saved(id);
     }
 
     @PostMapping("/appointments/{id}/reschedule")
     public ResponseEntity<Map<String, Object>> reschedule(@PathVariable UUID id, @RequestBody RescheduleRequest body,
                                                           Principal principal) {
         UUID newId = appointments.reschedule(currentUser.require(principal), id, body);
-        return ResponseEntity.status(HttpStatus.CREATED).body(Map.of("id", newId));
+        return saved(newId);
     }
 
+    /** 204, or 200 with {@code notifyFailed} when the customer was to be told of a cancellation and was not */
     @PatchMapping("/appointments/{id}")
-    public ResponseEntity<Void> changeStatus(@PathVariable UUID id, @RequestBody StatusRequest body, Principal principal) {
-        appointments.changeStatus(currentUser.require(principal), id, body);
-        return ResponseEntity.noContent().build();
+    public ResponseEntity<Map<String, Object>> changeStatus(@PathVariable UUID id, @RequestBody StatusRequest body,
+                                                            Principal principal) {
+        boolean notTold = appointments.changeStatus(currentUser.require(principal), id, body);
+        return notTold ? ResponseEntity.ok(Map.of("notifyFailed", true)) : ResponseEntity.noContent().build();
+    }
+
+    /** A booked or moved appointment. {@code notifyFailed}: it is saved, but the WhatsApp message could not be sent. */
+    private ResponseEntity<Map<String, Object>> saved(UUID id) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(Map.of("id", id, "notifyFailed", appointments.notifyFailed(id)));
     }
 }

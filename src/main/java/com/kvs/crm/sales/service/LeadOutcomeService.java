@@ -37,13 +37,19 @@ public class LeadOutcomeService {
                 + "WHERE s.id = d.stage_id AND s.code IN ('NEW','CONTACTED'))", at, dealId);
     }
 
-    /** The customer missed or cancelled the slot: the lead goes to Follow-up with a task for its owner */
+    /**
+     * The customer missed or cancelled the slot: the lead goes to Follow-up with a task for its owner. Both apps build
+     * their Tasks list from the follow-up date, not from the task table, so the date becomes now. When the lead has
+     * another visit still to come ({@code rebooked}), the date is left alone.
+     */
     @Transactional
-    public void needsRebook(UUID dealId, Instant now) {
+    public void needsRebook(UUID dealId, boolean rebooked, Instant now) {
         Timestamp at = Timestamp.from(now);
         int moved = jdbc.update("UPDATE deals d SET stage_id = (SELECT s.id FROM pipeline_stages s "
-                + "WHERE s.pipeline_id = d.pipeline_id AND s.code = 'FOLLOW_UP'), version = version + 1, updated_at = ? "
-                + "WHERE d.id = ? AND d.status = 'open'", at, dealId);
+                + "WHERE s.pipeline_id = d.pipeline_id AND s.code = 'FOLLOW_UP'), "
+                + "next_follow_up_at = CASE WHEN CAST(? AS boolean) THEN next_follow_up_at ELSE CAST(? AS timestamptz) END, "
+                + "version = version + 1, updated_at = ? "
+                + "WHERE d.id = ? AND d.status = 'open'", rebooked, at, at, dealId);
         if (moved > 0) {
             jdbc.update("INSERT INTO task (tenant_id, deal_id, owner_id, type, due_at) "
                     + "SELECT tenant_id, id, assigned_to, 'FOLLOW_UP', ? FROM deals WHERE id = ?", at, dealId);

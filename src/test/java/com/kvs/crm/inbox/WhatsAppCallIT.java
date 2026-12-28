@@ -26,6 +26,7 @@ import org.springframework.test.context.event.ApplicationEvents;
 import org.springframework.test.context.event.RecordApplicationEvents;
 
 import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -191,9 +192,9 @@ class WhatsAppCallIT {
         }
     }
 
-    /** The lead waited in the queue past its deadline: the rep who answers the call has it, and five minutes for the first reply */
+    /** The lead waited in the queue past its deadline: answering the call is the first reply, so the timer is over */
     @Test
-    void anAnsweredCallGivesAWaitingLeadANewDeadline() throws Exception {
+    void anAnsweredCallIsTheFirstReply() throws Exception {
         connect("wacid.D1");
         UUID lead = dealOf("wacid.D1");
         jdbc.update("INSERT INTO " + SCHEMA + ".lead_routing (deal_id, tenant_id, queued_at, sla_due_at) VALUES (?, ?, ?, ?)", lead, TENANT,
@@ -201,10 +202,35 @@ class WhatsAppCallIT {
 
         TenantContext.runAs(TENANT, () -> calls.answer(REP_MEENA, "wacid.D1", "v=0 answer"));
 
-        assertThat(jdbc.queryForObject("SELECT sla_due_at FROM " + SCHEMA + ".lead_routing WHERE deal_id = ?", Timestamp.class, lead).toInstant())
-                .isEqualTo(TestClockConfig.MONDAY_11_IST.plusSeconds(300));
+        assertReplied(lead);
         TenantContext.runAs(TENANT, () -> tick.tickTenant(TestClockConfig.MONDAY_11_IST));
         assertThat(jdbc.queryForObject("SELECT assigned_to FROM " + SCHEMA + ".deals WHERE id = ?", UUID.class, lead)).isEqualTo(MEENA);
+    }
+
+    private void assertReplied(UUID lead) {
+        assertThat(firstReply(lead)).isEqualTo(TestClockConfig.MONDAY_11_IST);
+        assertThat(timer(lead)).isNull();
+        assertThat(stage(lead)).isEqualTo("CONTACTED");
+    }
+
+    private Instant firstReply(UUID lead) {
+        Timestamp at = jdbc.queryForObject("SELECT first_response_at FROM " + SCHEMA + ".deals WHERE id = ?", Timestamp.class, lead);
+        return at == null ? null : at.toInstant();
+    }
+
+    private Instant timer(UUID lead) {
+        Timestamp due = jdbc.queryForObject("SELECT sla_due_at FROM " + SCHEMA + ".lead_routing WHERE deal_id = ?", Timestamp.class, lead);
+        return due == null ? null : due.toInstant();
+    }
+
+    private String stage(UUID lead) {
+        return jdbc.queryForObject("SELECT s.code FROM " + SCHEMA + ".deals d JOIN " + SCHEMA + ".pipeline_stages s ON s.id = d.stage_id "
+                + "WHERE d.id = ?", String.class, lead);
+    }
+
+    private void startTimer(UUID lead) {
+        jdbc.update("INSERT INTO " + SCHEMA + ".lead_routing (deal_id, tenant_id, assigned_at, sla_due_at) VALUES (?, ?, ?, ?)", lead, TENANT,
+                Timestamp.from(TestClockConfig.MONDAY_11_IST.minusSeconds(60)), Timestamp.from(TestClockConfig.MONDAY_11_IST.plusSeconds(240)));
     }
 
     /** Who heard call.incoming since the last clear */
@@ -276,6 +302,8 @@ class WhatsAppCallIT {
 
         assertThat(status("wacid.F1")).isEqualTo("MISSED");
         UUID deal = dealOf("wacid.F1");
+        assertThat(firstReply(deal)).isNull();
+        assertThat(timer(deal)).isNotNull();
         UUID owner = jdbc.queryForObject("SELECT assigned_to FROM " + SCHEMA + ".deals WHERE id = ?", UUID.class, deal);
         assertThat(owner).isNotNull(); // Monday 11:00 IST, reps in shift: routing picked one
         assertThat(jdbc.queryForObject("SELECT owner_id FROM " + SCHEMA + ".task WHERE deal_id = ? AND type = 'CALLBACK'", UUID.class, deal))
@@ -400,6 +428,7 @@ class WhatsAppCallIT {
     @Test
     void aCallOutThatIsAnsweredEndsWithoutACallbackTask() throws Exception {
         UUID deal = leadWithConversation(2);
+        startTimer(deal);
         when(meta.startCall(anyString(), anyString(), eq(PNID), anyString(), eq("v=0 my offer"))).thenReturn("wacid.OUT1");
 
         TenantContext.callAs(TENANT, () -> calls.start(REP_RAVI, deal, "v=0 my offer"));
@@ -408,9 +437,13 @@ class WhatsAppCallIT {
         // a call out never rings for the other reps
         assertThat(TenantContext.callAs(TENANT, () -> calls.ringing(REP_MEENA))).isEmpty();
 
+        // ringing is not a reply yet
+        assertThat(firstReply(deal)).isNull();
+
         JsonNode accepted = callStatus("wacid.OUT1", "ACCEPTED");
         TenantContext.runAs(TENANT, () -> calls.onStatus(accepted));
         assertThat(status("wacid.OUT1")).isEqualTo("ANSWERED");
+        assertReplied(deal);
 
         JsonNode value = json.readTree("""
                 {"metadata":{"phone_number_id":"%s"},"calls":[{"id":"wacid.OUT1","event":"terminate","direction":"BUSINESS_INITIATED",
@@ -424,6 +457,7 @@ class WhatsAppCallIT {
     @Test
     void aCallOutTheCustomerDeclinesOrDoesNotAnswer() throws Exception {
         UUID deal = leadWithConversation(2);
+        startTimer(deal);
         when(meta.startCall(anyString(), anyString(), anyString(), anyString(), anyString())).thenReturn("wacid.OUT2", "wacid.OUT3");
 
         TenantContext.callAs(TENANT, () -> calls.start(REP_RAVI, deal, "v=0 offer"));
@@ -435,6 +469,9 @@ class WhatsAppCallIT {
         TenantContext.runAs(TENANT, () -> calls.hangup(REP_RAVI, "wacid.OUT3")); // the rep gives up while it rings
         verify(meta).endCall(anyString(), anyString(), anyString(), eq("wacid.OUT3"), eq("terminate"));
         assertThat(status("wacid.OUT3")).isEqualTo("MISSED");
+        // neither a declined call nor one given up on is a reply
+        assertThat(firstReply(deal)).isNull();
+        assertThat(timer(deal)).isEqualTo(TestClockConfig.MONDAY_11_IST.plusSeconds(240));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM " + SCHEMA + ".task WHERE deal_id = ?", Integer.class, deal)).isZero();
     }
 

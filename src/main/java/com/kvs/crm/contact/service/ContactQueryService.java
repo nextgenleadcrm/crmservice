@@ -28,8 +28,19 @@ import java.util.stream.Collectors;
 @Service
 public class ContactQueryService {
 
-    /** The list is capped; the page sorts and pages what comes back. */
+    /** The list the mobile app reads is capped; the web Contacts page asks for one page at a time (see page). */
     static final int LIST_CAP = 500;
+    /** Rows per page of the Contacts page: the most one request returns */
+    static final int PAGE_SIZE = 25;
+    /** The tabs of the Contacts page, the same keys as the web app's FILTERS */
+    static final List<String> TABS = List.of("all", "openLead", "noOwner", "consented", "notYet");
+
+    /**
+     * One page of the Contacts list. items: at most 25 contacts of the tab; total: how many the tab holds; counts: how many
+     * each tab holds (for the same search and branch); page and pages: where this page is.
+     */
+    public record ContactPage(List<Map<String, Object>> items, int total, int page, int pages, Map<String, Integer> counts) {
+    }
 
     private static final String SCOPE_CV = " AND cv.branch_id IN (SELECT ub.branch_id FROM user_branch ub WHERE ub.user_id = CAST(? AS uuid))";
     private static final String SCOPE_DEAL = " AND d.branch_id IN (SELECT ub.branch_id FROM user_branch ub WHERE ub.user_id = CAST(? AS uuid))";
@@ -67,6 +78,55 @@ public class ContactQueryService {
                 args.add(caller.id().toString());
             }
         }
+        StringBuilder where = baseWhere(caller, branchId, q, args);
+        if (consent != null && !consent.isBlank()) {
+            switch (consent) {
+                case "yes" -> where.append(" AND c.consent_at IS NOT NULL");
+                case "no" -> where.append(" AND c.consent_at IS NULL");
+                default -> throw ApiException.badRequest("bad_consent", "consent must be yes or no");
+            }
+        }
+
+        String sql = "SELECT c.id, c.name, c.phone, c.city, c.language, c.consent_at, "
+                + "(SELECT max(cv.last_message_at) FROM conversations cv WHERE cv.contact_id = c.id" + cvScope + ") AS last_message_at, "
+                + "(SELECT count(*) FROM deals d WHERE d.contact_id = c.id AND d.status = 'open'" + dScope + ") AS open_leads, "
+                + "(SELECT string_agg(DISTINCT b.name, ', ') FROM conversations cv JOIN branch b ON b.id = cv.branch_id "
+                + "WHERE cv.contact_id = c.id" + cvScope + ") AS branch_names, "
+                + "(SELECT string_agg(DISTINCT u.name, ', ') FROM deals d JOIN common.users u ON u.id = d.assigned_to "
+                + "WHERE d.contact_id = c.id AND d.status = 'open'" + dScope + ") AS owner_names "
+                + "FROM contacts c" + where
+                + " ORDER BY last_message_at DESC NULLS LAST, lower(c.name) NULLS LAST, c.phone LIMIT " + LIST_CAP;
+        List<Map<String, Object>> rows = jdbc.query(sql, (rs, i) -> listRow(rs), args.toArray());
+        addOpenLeads(rows, all ? null : caller.id().toString());
+        return rows;
+    }
+
+    /** One page of the Contacts page: the rows of the tab, 25 at a time, with the count of every tab for the same search */
+    public ContactPage page(UserRef caller, String q, String branchId, String tab, String sort, String dir, int page) {
+        access.requireManager(caller);
+        String current = tabOf(tab);
+        Map<String, Integer> counts = counts(caller, q, branchId);
+        int total = counts.get(current);
+        int pages = Math.max(1, (total + PAGE_SIZE - 1) / PAGE_SIZE);
+        int at = Math.max(1, page);
+        long offset = (long) (at - 1) * PAGE_SIZE;
+        List<Map<String, Object>> items = rows(caller, q, branchId, current, sort, dir, " LIMIT " + PAGE_SIZE + " OFFSET " + offset);
+        return new ContactPage(items, total, at, pages, counts);
+    }
+
+    /** Every contact of the tab for the search, branch and sort, not cut into pages: the CSV download */
+    public List<Map<String, Object>> export(UserRef caller, String q, String branchId, String tab, String sort, String dir) {
+        access.requireManager(caller);
+        return rows(caller, q, branchId, tabOf(tab), sort, dir, "");
+    }
+
+    private static String tabOf(String tab) {
+        return TABS.contains(tab) ? tab : "all";
+    }
+
+    /** The search, the branch and what the caller may see; the parameters go into args in the order of the SQL */
+    private StringBuilder baseWhere(UserRef caller, String branchId, String q, List<Object> args) {
+        boolean all = caller.isAdmin();
         StringBuilder where = new StringBuilder(" WHERE 1 = 1");
         if (!all) {
             where.append(" AND EXISTS (SELECT 1 FROM conversations cvs WHERE cvs.contact_id = c.id"
@@ -84,17 +144,93 @@ public class ContactQueryService {
             where.append(" AND EXISTS (SELECT 1 FROM conversations cvb WHERE cvb.contact_id = c.id AND cvb.branch_id = CAST(? AS uuid))");
             args.add(branchId);
         }
-        if (consent != null && !consent.isBlank()) {
-            switch (consent) {
-                case "yes" -> where.append(" AND c.consent_at IS NOT NULL");
-                case "no" -> where.append(" AND c.consent_at IS NULL");
-                default -> throw ApiException.badRequest("bad_consent", "consent must be yes or no");
-            }
-        }
         if (q != null && !q.isBlank()) {
             where.append(" AND (c.name ILIKE ? OR c.phone ILIKE ?)");
             args.add("%" + q.trim() + "%");
             args.add("%" + q.trim() + "%");
+        }
+        return where;
+    }
+
+    /** An open lead of the contact, at a branch the caller works at (not for an admin), that also meets the extra condition */
+    private static String openDeal(boolean all, String extra) {
+        return "EXISTS (SELECT 1 FROM deals d WHERE d.contact_id = c.id AND d.status = 'open'" + (all ? "" : SCOPE_DEAL) + extra + ")";
+    }
+
+    /** How many contacts each tab holds for the search and branch: one query, the tabs as FILTER counts */
+    private Map<String, Integer> counts(UserRef caller, String q, String branchId) {
+        boolean all = caller.isAdmin();
+        String me = caller.id().toString();
+        List<Object> args = new ArrayList<>();
+        String select = "SELECT count(*) AS n_all, "
+                + "count(*) FILTER (WHERE " + openDeal(all, "") + ") AS n_open_lead, "
+                + "count(*) FILTER (WHERE " + openDeal(all, " AND d.assigned_to IS NULL") + ") AS n_no_owner, "
+                + "count(*) FILTER (WHERE c.consent_at IS NOT NULL) AS n_consented, "
+                + "count(*) FILTER (WHERE c.consent_at IS NULL) AS n_not_yet "
+                + "FROM contacts c";
+        if (!all) {
+            args.add(me);
+            args.add(me);
+        }
+        StringBuilder where = baseWhere(caller, branchId, q, args);
+        return jdbc.queryForObject(select + where, (rs, i) -> {
+            Map<String, Integer> counts = new LinkedHashMap<>();
+            counts.put("all", rs.getInt("n_all"));
+            counts.put("openLead", rs.getInt("n_open_lead"));
+            counts.put("noOwner", rs.getInt("n_no_owner"));
+            counts.put("consented", rs.getInt("n_consented"));
+            counts.put("notYet", rs.getInt("n_not_yet"));
+            return counts;
+        }, args.toArray());
+    }
+
+    /**
+     * The rows of one tab, sorted as the columns of the page sort them (dir asc is the page's first order: newest message,
+     * A to Z, leads nobody owns first), with the open leads on each. limit is "" for every row, or a LIMIT/OFFSET clause.
+     */
+    private List<Map<String, Object>> rows(UserRef caller, String q, String branchId, String tab, String sort, String dir, String limit) {
+        boolean all = caller.isAdmin();
+        String me = caller.id().toString();
+        String cvScope = all ? "" : SCOPE_CV;
+        String dScope = all ? "" : SCOPE_DEAL;
+
+        List<Object> args = new ArrayList<>();
+        // The select list is first in the SQL, so its parameters come first
+        if (!all) {
+            for (int i = 0; i < 4; i++) {
+                args.add(me);
+            }
+        }
+        StringBuilder where = baseWhere(caller, branchId, q, args);
+        switch (tab) {
+            case "openLead" -> where.append(" AND ").append(openDeal(all, ""));
+            case "noOwner" -> where.append(" AND ").append(openDeal(all, " AND d.assigned_to IS NULL"));
+            case "consented" -> where.append(" AND c.consent_at IS NOT NULL");
+            case "notYet" -> where.append(" AND c.consent_at IS NULL");
+            default -> { }
+        }
+        if (!all && ("openLead".equals(tab) || "noOwner".equals(tab))) {
+            args.add(me);
+        }
+
+        boolean asc = !"desc".equalsIgnoreCase(dir);
+        String d = asc ? "ASC" : "DESC";
+        String key = sort == null ? "" : sort;
+        String order = switch (key) {
+            case "name" -> "lower(c.name) " + d + " NULLS LAST";
+            case "lead" -> "(SELECT lower(d.product) FROM deals d WHERE d.contact_id = c.id AND d.status = 'open'" + dScope
+                    + " ORDER BY d.created_at DESC, d.id LIMIT 1) " + d + " NULLS LAST";
+            case "owner" -> "CASE WHEN " + openDeal(all, " AND d.assigned_to IS NULL") + " THEN '' ELSE COALESCE((SELECT lower(u.name) "
+                    + "FROM deals d LEFT JOIN common.users u ON u.id = d.assigned_to WHERE d.contact_id = c.id AND d.status = 'open' "
+                    + "AND d.assigned_to IS NOT NULL" + dScope + " ORDER BY d.created_at DESC, d.id LIMIT 1), '~') END " + d;
+            default -> "last_message_at " + (asc ? "DESC NULLS LAST" : "ASC NULLS FIRST");
+        };
+        if (!all && "lead".equals(key)) {
+            args.add(me);
+        }
+        if (!all && "owner".equals(key)) {
+            args.add(me);
+            args.add(me);
         }
 
         String sql = "SELECT c.id, c.name, c.phone, c.city, c.language, c.consent_at, "
@@ -105,9 +241,9 @@ public class ContactQueryService {
                 + "(SELECT string_agg(DISTINCT u.name, ', ') FROM deals d JOIN common.users u ON u.id = d.assigned_to "
                 + "WHERE d.contact_id = c.id AND d.status = 'open'" + dScope + ") AS owner_names "
                 + "FROM contacts c" + where
-                + " ORDER BY last_message_at DESC NULLS LAST, lower(c.name) NULLS LAST, c.phone LIMIT " + LIST_CAP;
+                + " ORDER BY " + order + ", last_message_at DESC NULLS LAST, lower(c.name) NULLS LAST, c.phone, c.id" + limit;
         List<Map<String, Object>> rows = jdbc.query(sql, (rs, i) -> listRow(rs), args.toArray());
-        addOpenLeads(rows, all ? null : caller.id().toString());
+        addOpenLeads(rows, all ? null : me);
         return rows;
     }
 

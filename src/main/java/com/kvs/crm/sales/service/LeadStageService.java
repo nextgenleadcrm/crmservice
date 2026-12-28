@@ -5,6 +5,7 @@ import com.kvs.crm.auth.service.UserDirectory.UserRef;
 import com.kvs.crm.routing.service.QueueDrain;
 import com.kvs.crm.web.ApiException;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -127,16 +128,22 @@ public class LeadStageService {
 
         UUID stageId = stageId(stage);
         Timestamp at = Timestamp.from(now);
-        int updated = jdbc.update(
-                "UPDATE deals SET status = ?, stage_id = ?, lost_reason = ?, "
-                        + "closed_at = CASE WHEN CAST(? AS boolean) THEN CAST(? AS timestamptz) ELSE NULL END, "
-                        + "value = COALESCE(?, value), product = COALESCE(?, product), notes = COALESCE(?, notes), "
-                        + "next_follow_up_at = CASE WHEN CAST(? AS boolean) THEN NULL ELSE COALESCE(CAST(? AS timestamptz), next_follow_up_at) END, "
-                        + "version = version + 1, updated_at = ? "
-                        + "WHERE id = ? AND version = ?",
-                status, stageId, lostReason, closing, at,
-                p.value(), p.product(), p.notes(), p.clearFollowUp(), p.nextFollowUpAt() == null ? null : Timestamp.from(p.nextFollowUpAt()),
-                at, dealId, current.version());
+        int updated;
+        try {
+            updated = jdbc.update(
+                    "UPDATE deals SET status = ?, stage_id = ?, lost_reason = ?, "
+                            + "closed_at = CASE WHEN CAST(? AS boolean) THEN CAST(? AS timestamptz) ELSE NULL END, "
+                            + "value = COALESCE(?, value), product = COALESCE(?, product), notes = COALESCE(?, notes), "
+                            + "next_follow_up_at = CASE WHEN CAST(? AS boolean) THEN NULL ELSE COALESCE(CAST(? AS timestamptz), next_follow_up_at) END, "
+                            + "version = version + 1, updated_at = ? "
+                            + "WHERE id = ? AND version = ?",
+                    status, stageId, lostReason, closing, at,
+                    p.value(), p.product(), p.notes(), p.clearFollowUp(), p.nextFollowUpAt() == null ? null : Timestamp.from(p.nextFollowUpAt()),
+                    at, dealId, current.version());
+        } catch (DuplicateKeyException e) {
+            // ux_deals_one_open_per_contact: only a reopen can hit it. The index decides, so a lead opened meanwhile counts too
+            throw ApiException.conflict("open_lead_exists", "This customer already has an open lead at this branch.");
+        }
         if (updated == 0) {
             throw ApiException.conflict("version_conflict", "The lead changed since you opened it. Reload and try again.");
         }

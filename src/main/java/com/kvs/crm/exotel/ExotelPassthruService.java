@@ -6,6 +6,7 @@ import com.kvs.crm.channel.service.TemplateBindings;
 import com.kvs.crm.channel.service.TemplateBindings.Purpose;
 import com.kvs.crm.notification.service.LiveEvent;
 import com.kvs.crm.routing.service.RoutingEngine;
+import com.kvs.crm.sales.service.CallbackTasks;
 import com.kvs.crm.sales.service.LeadService;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -34,9 +35,12 @@ public class ExotelPassthruService {
     private final ContactMessenger messenger;
     private final TemplateBindings bindings;
     private final ApplicationEventPublisher events;
+    private final CallbackTasks callbacks;
 
     public ExotelPassthruService(JdbcTemplate jdbc, LeadService leads, RoutingEngine routing,
-                                 ContactMessenger messenger, TemplateBindings bindings, ApplicationEventPublisher events) {
+                                 ContactMessenger messenger, TemplateBindings bindings, ApplicationEventPublisher events,
+                                 CallbackTasks callbacks) {
+        this.callbacks = callbacks;
         this.jdbc = jdbc;
         this.leads = leads;
         this.routing = routing;
@@ -86,6 +90,9 @@ public class ExotelPassthruService {
                 moveTo(tenant, dealId, owner, answeredBy, now);
             }
             leads.recordFirstResponse(conversationId, now).ifPresent(routing::stopSla);
+            if (dealId != null) {
+                callbacks.answered(dealId, now);
+            }
             return;
         }
         if (dealId == null) {

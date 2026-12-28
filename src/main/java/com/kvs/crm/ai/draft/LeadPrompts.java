@@ -8,6 +8,7 @@ import com.kvs.crm.ai.prompt.PromptBuilder.Situation;
 import com.kvs.crm.ai.provider.AiPrompt;
 import com.kvs.crm.ai.provider.AiPrompt.Turn;
 import com.kvs.crm.ai.provider.AiProperties;
+import com.kvs.crm.business.BusinessSettings;
 import com.kvs.crm.routing.service.BusinessHours;
 import com.kvs.crm.web.ApiException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -37,13 +38,16 @@ public class LeadPrompts {
     private final AiProperties props;
     private final JdbcTemplate jdbc;
     private final Clock clock;
+    private final BusinessSettings business;
 
-    public LeadPrompts(KnowledgeSearch knowledge, BusinessHours hours, AiProperties props, JdbcTemplate jdbc, Clock clock) {
+    public LeadPrompts(KnowledgeSearch knowledge, BusinessHours hours, AiProperties props, JdbcTemplate jdbc, Clock clock,
+                       BusinessSettings business) {
         this.knowledge = knowledge;
         this.hours = hours;
         this.props = props;
         this.jdbc = jdbc;
         this.clock = clock;
+        this.business = business;
     }
 
     public Lead lead(UUID dealId) {
@@ -61,12 +65,12 @@ public class LeadPrompts {
     }
 
     public AiPrompt prompt(Ready ready, Lead lead, List<Turn> turns) {
-        return PromptBuilder.build(ready.businessContext(), situation(lead, turns), turns);
+        return PromptBuilder.build(business.profile().type(), ready.businessContext(), situation(lead, turns), turns);
     }
 
     /** The prompt of a flow's step, with what the admin wrote for the step */
     public AiPrompt promptForStep(Ready ready, Lead lead, String instructions, List<Turn> turns) {
-        return PromptBuilder.buildForStep(ready.businessContext(), situation(lead, turns), instructions, turns);
+        return PromptBuilder.buildForStep(business.profile().type(), ready.businessContext(), situation(lead, turns), instructions, turns);
     }
 
     private Situation situation(Lead lead, List<Turn> turns) {

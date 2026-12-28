@@ -3,6 +3,7 @@ package com.kvs.crm.booking;
 import com.kvs.core.tenancy.TenantContext;
 import com.kvs.crm.TestClockConfig;
 import com.kvs.crm.auth.service.UserDirectory.UserRef;
+import com.kvs.crm.booking.controller.AppointmentController;
 import com.kvs.crm.booking.service.AppointmentService;
 import com.kvs.crm.booking.service.AppointmentService.BookRequest;
 import com.kvs.crm.booking.service.AppointmentService.RescheduleRequest;
@@ -29,6 +30,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
+import java.security.Principal;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
@@ -70,6 +72,7 @@ class BookingIT {
     static final UUID OTHER_BRANCH = UUID.fromString("33333333-0000-4000-8000-000000000003");
 
     @Autowired AppointmentService appointments;
+    @Autowired AppointmentController controller;
     @Autowired DoctorService doctors;
     @Autowired SlotService slots;
     @Autowired LeadStageService leadStages;
@@ -161,6 +164,11 @@ class BookingIT {
 
     private String status(UUID appointment) {
         return jdbc.queryForObject("SELECT status FROM " + SCHEMA + ".appointment WHERE id = ?", String.class, appointment);
+    }
+
+    private Instant followUpOf(UUID lead) {
+        return jdbc.queryForObject("SELECT next_follow_up_at FROM " + SCHEMA + ".deals WHERE id = ?", java.sql.Timestamp.class, lead)
+                .toInstant();
     }
 
     private String stageOf(UUID lead) {
@@ -425,11 +433,27 @@ class BookingIT {
         assertThat(stageOf(noShowLead)).isEqualTo("FOLLOW_UP");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM " + SCHEMA + ".task WHERE deal_id = ? AND type = 'FOLLOW_UP'",
                 Integer.class, noShowLead)).isEqualTo(1);
+        // Both apps build Tasks from the follow-up date, so it moves from the old slot to now
+        assertThat(followUpOf(noShowLead)).isEqualTo(NOW);
 
         UUID cancelLead = newLead(jdbc, null, null);
         UUID cancelled = book(MANAGER_USER, cancelLead, at(7, 15, 0));
         asRun(() -> appointments.changeStatus(MANAGER_USER, cancelled, new StatusRequest("CANCELLED", "rescheduling", null)));
         assertThat(stageOf(cancelLead)).isEqualTo("FOLLOW_UP");
+        assertThat(followUpOf(cancelLead)).isEqualTo(NOW);
+    }
+
+    @Test
+    void anOldVisitMarkedNoShowKeepsTheDateOfTheNewBooking() {
+        UUID lead = newLead(jdbc, null, null);
+        UUID old = book(MANAGER_USER, lead, at(7, 14, 0));
+        // The first visit's time has passed and nobody marked it, so the lead can be booked again
+        jdbc.update("UPDATE " + SCHEMA + ".appointment SET start_at = ?, end_at = ? WHERE id = ?", ts(at(7, 10, 0)), ts(at(7, 10, 15)), old);
+        book(MANAGER_USER, lead, at(8, 11, 0));
+
+        asRun(() -> appointments.changeStatus(MANAGER_USER, old, new StatusRequest("NO_SHOW", null, null)));
+
+        assertThat(followUpOf(lead)).isEqualTo(at(8, 11, 0));
     }
 
     @Test
@@ -789,6 +813,48 @@ class BookingIT {
 
         asRun(() -> windowMessages.saveLanguages(admin(), List.of("hi", "ne")));
         assertThat(confirmationFor("hi", "Asha Rao")).startsWith("Asha जी, ");
+    }
+
+    @Test
+    void aMessageThatCannotBeSentLeavesTheVisitSavedAndTellsTheCaller() {
+        when(whatsapp.sendText(any(), any(), any())).thenThrow(new RuntimeException("Meta refused it"));
+        UUID contact = contact(jdbc, nextPhone(), null);
+        UUID lead = lead(jdbc, contact, null);
+        conversationFor(contact, NOW.minus(Duration.ofHours(1)));
+        Principal manager = () -> jdbc.queryForObject("SELECT email FROM common.users WHERE id = ?", String.class, MANAGER);
+
+        var booked = as(() -> controller.book(new BookRequest(lead, doctor, at(8, 11, 0), null, true), manager));
+        UUID first = (UUID) booked.getBody().get("id");
+        assertThat(booked.getBody()).containsEntry("notifyFailed", true);
+        assertThat(status(first)).isEqualTo("BOOKED");
+
+        var moved = as(() -> controller.reschedule(first, new RescheduleRequest(at(8, 12, 0), true), manager));
+        UUID second = (UUID) moved.getBody().get("id");
+        assertThat(moved.getBody()).containsEntry("notifyFailed", true);
+
+        var cancelled = as(() -> controller.changeStatus(second, new StatusRequest("CANCELLED", null, null, true), manager));
+        assertThat(cancelled.getStatusCode().value()).isEqualTo(200);
+        assertThat(cancelled.getBody()).containsEntry("notifyFailed", true);
+        assertThat(status(second)).isEqualTo("CANCELLED");
+    }
+
+    @Test
+    void aVisitWhoseMessageWentOrWasNotAskedForReportsNoFailure() {
+        when(whatsapp.sendText(any(), any(), any())).thenReturn("wamid.SENT1", "wamid.SENT2");
+        UUID contact = contact(jdbc, nextPhone(), null);
+        UUID lead = lead(jdbc, contact, null);
+        conversationFor(contact, NOW.minus(Duration.ofHours(1)));
+        Principal manager = () -> jdbc.queryForObject("SELECT email FROM common.users WHERE id = ?", String.class, MANAGER);
+
+        var booked = as(() -> controller.book(new BookRequest(lead, doctor, at(8, 11, 0), null, true), manager));
+        assertThat(booked.getBody()).containsEntry("notifyFailed", false);
+
+        var cancelled = as(() -> controller.changeStatus((UUID) booked.getBody().get("id"),
+                new StatusRequest("CANCELLED", null, null, true), manager));
+        assertThat(cancelled.getStatusCode().value()).isEqualTo(204);
+
+        var quiet = as(() -> controller.book(new BookRequest(lead, doctor, at(8, 12, 0), null, false), manager));
+        assertThat(quiet.getBody()).containsEntry("notifyFailed", false);
     }
 
     @Test

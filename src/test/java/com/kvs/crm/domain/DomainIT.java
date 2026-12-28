@@ -52,6 +52,7 @@ class DomainIT {
     @Autowired JdbcTemplate jdbc;
     @Autowired DomainDirectory directory;
     @Autowired AuthService auth;
+    @Autowired HostRules hostRules;
     @Autowired ObjectMapper json;
     @MockBean RecoveryCodeSender sender;
 
@@ -151,6 +152,9 @@ class DomainIT {
             for (String home : List.of(PLATFORM, PRIMARY)) {
                 MvcResult session = mobile("login", signIn, home);
                 assertThat(session.getResponse().getStatus()).as(home).isEqualTo(200);
+                // Web pages open on the tenant's own address, so the app is told it, on whichever host it signed in
+                assertThat(json.readTree(session.getResponse().getContentAsString()).at("/user/webAddress").asText())
+                        .isEqualTo("https://" + PRIMARY);
                 MockHttpServletRequestBuilder me = get("/api/v1/auth/me").header("Authorization", "Bearer " + field(session, "accessToken"));
                 assertThat(mvc.perform(me.with(host(PLATFORM))).andReturn().getResponse().getStatus()).isEqualTo(200);
                 assertThat(mvc.perform(me.with(host(PRIMARY))).andReturn().getResponse().getStatus()).isEqualTo(200);
@@ -173,6 +177,12 @@ class DomainIT {
         } finally {
             jdbc.update("DELETE FROM common.mobile_session");
         }
+    }
+
+    @Test
+    void aTenantWithoutItsOwnDomainHasNoAddressOfItsOwn() {
+        assertThat(hostRules.ownAddress(UUID.randomUUID().toString())).isNull();
+        assertThat(hostRules.ownAddress(TENANT)).isEqualTo("https://" + PRIMARY);
     }
 
     private MvcResult mobile(String call, String body, String hostName) throws Exception {

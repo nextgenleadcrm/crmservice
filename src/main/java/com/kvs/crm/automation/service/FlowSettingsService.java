@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.kvs.core.tenancy.TenantContext;
+import com.kvs.crm.business.BusinessSettings;
 import com.kvs.crm.automation.service.BotSettingsService.Texts;
 import com.kvs.crm.auth.service.LeadAccess;
 import com.kvs.crm.auth.service.UserDirectory.UserRef;
@@ -30,6 +31,8 @@ public class FlowSettingsService {
 
     public static final String LEAD_INTAKE = "Lead intake";
     static final String DOCTOR_QUESTION_HI = "आप किस डॉक्टर से मिलना चाहेंगे?";
+    /** The Hindi question for a business that is not a hospital (docs/plans/40-business-type.md) */
+    static final String PERSON_QUESTION_HI = "आप किससे मिलना चाहेंगे?";
     static final String PRODUCT_QUESTION_HI = "आप किस उत्पाद में रुचि रखते हैं?";
     static final String BRANCH_QUESTION_HI = "आप किस शाखा में आना चाहेंगे?";
 
@@ -41,8 +44,11 @@ public class FlowSettingsService {
     private final BotSettingsService botSettings;
     private final ObjectMapper json;
     private final Clock clock;
+    private final BusinessSettings business;
 
-    public FlowSettingsService(JdbcTemplate jdbc, LeadAccess access, BotSettingsService botSettings, ObjectMapper json, Clock clock) {
+    public FlowSettingsService(JdbcTemplate jdbc, LeadAccess access, BotSettingsService botSettings, ObjectMapper json, Clock clock,
+                               BusinessSettings business) {
+        this.business = business;
         this.jdbc = jdbc;
         this.access = access;
         this.botSettings = botSettings;
@@ -148,7 +154,7 @@ public class FlowSettingsService {
         // The doctors of the product at the lead's branch. With one of them, the lead gets that doctor without a question (as the bot did)
         ObjectNode doctor = node("send_list").put("source", "doctors").put("save_to", "lead.doctor").put("when_one", "pick")
                 .put("next", "route").put("empty_next", "route");
-        doctor.put("text", BotService.DOCTOR_QUESTION);
+        doctor.put("text", business.ask(BotService.DOCTOR_QUESTION, BotService.PERSON_QUESTION));
         doctor.put("button_label", "Choose");
         nodes.put("ask_doctor", doctor);
 

@@ -205,8 +205,8 @@ public class AuthService {
         return new Session(token, expires, profile(account));
     }
 
-    private static Map<String, Object> profile(Account account) {
-        return Map.of(
+    private Map<String, Object> profile(Account account) {
+        Map<String, Object> user = new HashMap<>(Map.of(
                 "id", account.id().toString(),
                 "name", account.name(),
                 "email", account.email(),
@@ -215,7 +215,13 @@ public class AuthService {
                 "photo", account.hasPhoto(),
                 "mustChangePassword", account.mustChange(),
                 "theme", account.theme(),
-                "tenantName", account.tenantName() == null ? "" : account.tenantName());
+                "tenantName", account.tenantName() == null ? "" : account.tenantName()));
+        // Only a tenant with its own address has it. The mobile app opens web pages there: the platform host refuses those accounts.
+        String webAddress = hostRules.ownAddress(account.tenantId());
+        if (webAddress != null) {
+            user.put("webAddress", webAddress);
+        }
+        return user;
     }
 
     /**

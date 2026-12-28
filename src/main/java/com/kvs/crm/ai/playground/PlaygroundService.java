@@ -3,6 +3,7 @@ package com.kvs.crm.ai.playground;
 import com.kvs.crm.ai.config.AiConfigService;
 import com.kvs.crm.ai.config.AiConfigService.Ready;
 import com.kvs.crm.ai.config.AiRateLimiter;
+import com.kvs.crm.business.BusinessSettings;
 import com.kvs.crm.ai.knowledge.KnowledgeSearch;
 import com.kvs.crm.ai.prompt.AgentAnswer;
 import com.kvs.crm.ai.prompt.AgentAnswer.Action;
@@ -66,9 +67,11 @@ public class PlaygroundService {
     private final BusinessHours hours;
     private final JdbcTemplate jdbc;
     private final Clock clock;
+    private final BusinessSettings business;
 
     public PlaygroundService(AiConfigService config, AgentRunner agent, AiRateLimiter limiter, AiProperties props,
-                             KnowledgeSearch knowledge, LeadAccess access, BusinessHours hours, JdbcTemplate jdbc, Clock clock) {
+                             KnowledgeSearch knowledge, LeadAccess access, BusinessHours hours, JdbcTemplate jdbc, Clock clock,
+                             BusinessSettings business) {
         this.config = config;
         this.agent = agent;
         this.limiter = limiter;
@@ -78,6 +81,7 @@ public class PlaygroundService {
         this.hours = hours;
         this.jdbc = jdbc;
         this.clock = clock;
+        this.business = business;
     }
 
     /** Not in a transaction: the model call can take 30 seconds */
@@ -98,7 +102,7 @@ public class PlaygroundService {
         Situation situation = new Situation(language, branch, week.isOpen(now), week.describeOpening(now), found.texts());
         boolean firstReply = turns.stream().noneMatch(t -> t.role() == Role.AGENT);
         AgentAnswer answer = agent.ask(new Call(Mode.PLAYGROUND, caller.id(), null), ready,
-                PromptBuilder.build(ready.businessContext(), situation, turns), firstReply);
+                PromptBuilder.build(business.profile().type(), ready.businessContext(), situation, turns), firstReply);
         // As in an automatic reply: the customer is told that a person will answer
         String reply = answer.action() == Action.HANDOFF ? ready.texts().handover(language != null ? language : answer.language()) : answer.reply();
         return new ChatAnswer(answer.action().name(), reply, answer.reason(), answer.language(), answer.outcome().name(),

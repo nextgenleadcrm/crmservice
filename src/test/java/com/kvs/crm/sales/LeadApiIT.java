@@ -365,6 +365,22 @@ class LeadApiIT {
         assertThat(jdbc.queryForObject("SELECT status FROM " + SCHEMA + ".deals WHERE id = ?", String.class, lead)).isEqualTo("open");
     }
 
+    /** The customer came back after the lead closed, so a newer lead is open: one open lead per contact and branch */
+    @Test
+    void reopeningIsRefusedWhileTheCustomerHasANewerOpenLeadAtTheBranch() {
+        UUID old = leadOwnedBy(RAVI);
+        TenantContext.runAs(TENANT, () -> stages.patch(REP_RAVI, old, new Patch(null, "lost", "OTHER", null, null, null, null, null), NOW));
+        jdbc.update("INSERT INTO " + SCHEMA + ".deals (tenant_id, pipeline_id, stage_id, contact_id, branch_id, title, channel) "
+                + "SELECT tenant_id, pipeline_id, stage_id, contact_id, branch_id, title, channel FROM " + SCHEMA + ".deals WHERE id = ?", old);
+        int version = version(old);
+
+        assertThatThrownBy(() -> TenantContext.runAs(TENANT,
+                () -> stages.patch(MANAGER_USER, old, new Patch(null, "open", null, null, null, null, null, null), NOW)))
+                .isInstanceOf(ApiException.class).extracting("code").isEqualTo("open_lead_exists");
+        assertThat(jdbc.queryForObject("SELECT status FROM " + SCHEMA + ".deals WHERE id = ?", String.class, old)).isEqualTo("lost");
+        assertThat(version(old)).isEqualTo(version);
+    }
+
     @Test
     void staleVersionIsRefused() {
         UUID lead = leadOwnedBy(RAVI);
