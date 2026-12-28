@@ -165,6 +165,68 @@ class ContactQueryServiceIT {
         assertThat(leadsOf(found.get(0))).isEmpty();
     }
 
+    @Test
+    void aPageHasFiftyContactsAtMostAndTheRestOnTheNextPage() {
+        String tag = "Paged " + UUID.randomUUID();
+        for (int i = 0; i < 55; i++) {
+            conversation(contactNamed(tag + " " + i, false), MAIN_BRANCH);
+        }
+
+        ContactQueryService.ContactPage first = TenantCall(() -> contacts.page(manager, tag, null, "all", "name", "asc", 1));
+        ContactQueryService.ContactPage second = TenantCall(() -> contacts.page(manager, tag, null, "all", "name", "asc", 2));
+        ContactQueryService.ContactPage last = TenantCall(() -> contacts.page(manager, tag, null, "all", "name", "asc", 3));
+
+        assertThat(first.items()).hasSize(25);
+        assertThat(second.items()).hasSize(25);
+        assertThat(last.items()).hasSize(5);
+        assertThat(first.total()).isEqualTo(55);
+        assertThat(first.pages()).isEqualTo(3);
+        assertThat(first.counts().get("notYet")).isEqualTo(55);
+        List<Object> firstIds = first.items().stream().map(m -> m.get("id")).toList();
+        assertThat(second.items()).extracting(m -> m.get("id")).doesNotContainAnyElementsOf(firstIds);
+        // The download is not paged
+        assertThat(TenantCall(() -> contacts.export(manager, tag, null, "all", "name", "asc"))).hasSize(55);
+    }
+
+    @Test
+    void theTabsCountAndFilterWithTheSearch() {
+        String tag = "Tabs " + UUID.randomUUID();
+        UUID yes = contactNamed(tag + " yes", true);
+        UUID no = contactNamed(tag + " no", false);
+        conversation(yes, MAIN_BRANCH);
+        conversation(no, MAIN_BRANCH);
+        UUID owned = lead(jdbc, yes, "product-a");
+        owns(jdbc, owned, RAVI);
+        lead(jdbc, no, "product-b");
+
+        ContactQueryService.ContactPage all = TenantCall(() -> contacts.page(admin, tag, null, "all", null, null, 1));
+        assertThat(all.total()).isEqualTo(2);
+        assertThat(all.counts()).containsEntry("all", 2).containsEntry("openLead", 2)
+                .containsEntry("noOwner", 1).containsEntry("consented", 1).containsEntry("notYet", 1);
+        assertThat(TenantCall(() -> contacts.page(admin, tag, null, "noOwner", null, null, 1)).items())
+                .extracting(m -> m.get("id")).containsExactly(no);
+        assertThat(TenantCall(() -> contacts.page(admin, tag, null, "consented", null, null, 1)).items())
+                .extracting(m -> m.get("id")).containsExactly(yes);
+        assertThat(TenantCall(() -> contacts.page(admin, tag, null, "notYet", null, null, 1)).items())
+                .extracting(m -> m.get("id")).containsExactly(no);
+    }
+
+    @Test
+    void theNameSortRunsOverTheWholeListAndGoesBothWays() {
+        String tag = "Sorted " + UUID.randomUUID();
+        UUID a = contactNamed(tag + " A", false);
+        UUID b = contactNamed(tag + " B", false);
+        UUID c = contactNamed(tag + " C", false);
+        for (UUID x : List.of(a, b, c)) {
+            conversation(x, MAIN_BRANCH);
+        }
+
+        assertThat(TenantCall(() -> contacts.page(manager, tag, null, "all", "name", "desc", 1)).items())
+                .extracting(m -> m.get("id")).containsExactly(c, b, a);
+        assertThat(TenantCall(() -> contacts.page(manager, tag, null, "all", "name", "asc", 1)).items())
+                .extracting(m -> m.get("id")).containsExactly(a, b, c);
+    }
+
     @SuppressWarnings("unchecked")
     private static List<Map<String, Object>> leadsOf(Map<String, Object> row) {
         return (List<Map<String, Object>>) row.get("leads");

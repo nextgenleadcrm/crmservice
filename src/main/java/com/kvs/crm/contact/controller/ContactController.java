@@ -35,6 +35,29 @@ public class ContactController {
         return contacts.list(currentUser.require(principal), q, branchId, consent);
     }
 
+    /** One page of the Contacts page: 25 contacts of the tab, with the count of every tab. Read only. */
+    @GetMapping("/page")
+    public ContactQueryService.ContactPage page(@RequestParam(required = false) String q,
+                                                @RequestParam(required = false) String branchId,
+                                                @RequestParam(required = false) String tab,
+                                                @RequestParam(required = false) String sort,
+                                                @RequestParam(required = false) String dir,
+                                                @RequestParam(defaultValue = "1") int page,
+                                                Principal principal) {
+        return contacts.page(currentUser.require(principal), q, branchId, tab, sort, dir, page);
+    }
+
+    /** Every contact of the tab, search and sort, not paged: the Contacts page's CSV download */
+    @GetMapping("/export")
+    public List<Map<String, Object>> export(@RequestParam(required = false) String q,
+                                            @RequestParam(required = false) String branchId,
+                                            @RequestParam(required = false) String tab,
+                                            @RequestParam(required = false) String sort,
+                                            @RequestParam(required = false) String dir,
+                                            Principal principal) {
+        return contacts.export(currentUser.require(principal), q, branchId, tab, sort, dir);
+    }
+
     @GetMapping("/{id}")
     public Map<String, Object> detail(@PathVariable UUID id, Principal principal) {
         return contacts.detail(currentUser.require(principal), id);
