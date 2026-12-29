@@ -8,6 +8,7 @@ import com.kvs.crm.ai.config.AiConfigService;
 import com.kvs.crm.ai.config.AiConfigService.Ready;
 import com.kvs.crm.ai.draft.LeadPrompts;
 import com.kvs.crm.ai.draft.LeadPrompts.Lead;
+import com.kvs.crm.ai.autoreply.AutoReplyService;
 import com.kvs.crm.ai.prompt.AgentAnswer;
 import com.kvs.crm.ai.prompt.AgentAnswer.Action;
 import com.kvs.crm.ai.usage.AgentRunner;
@@ -115,6 +116,11 @@ public class FlowReplyService {
                 flows.agentHandedOff(now, answer.reason(), clock.instant());
             });
             case EMERGENCY -> emergency(asked, answer.reply());
+            // Booking is not on for a flow's step, so a booking can't come from here: a person takes it
+            case BOOK -> apply(asked, false, now -> {
+                conversations.handOff(now.conversationId(), now.owner(), AutoReplyService.BOOKING_REASON);
+                flows.agentHandedOff(now, AutoReplyService.BOOKING_REASON, clock.instant());
+            });
         }
     }
 

@@ -30,8 +30,9 @@ public class ExotelSettingsService {
 
     static final String AREA = "exotel";
     static final String PROVIDER = "EXOTEL";
-    /** The most ExoPhones one tenant may have */
-    static final int LIMIT = 10;
+    /** The most ExoPhones a tenant may have when its tenant_setting row {@link #LIMIT_SETTING} is not saved (see {@link #numberLimit()}) */
+    static final int DEFAULT_LIMIT = 10;
+    static final String LIMIT_SETTING = "exophone_limit";
     private static final Pattern EXOPHONE = Pattern.compile("^\\+[0-9]{8,15}$");
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -112,7 +113,7 @@ public class ExotelSettingsService {
         if (!owners.isEmpty() && !owners.get(0).equals(tenant)) {
             throw ApiException.conflict("exophone_owned_elsewhere", "This ExoPhone is already connected to another account.");
         }
-        if (saved.isEmpty() && countExophones() >= LIMIT) {
+        if (saved.isEmpty() && countExophones() >= numberLimit()) {
             throw ApiException.conflict("too_many_numbers", "This account already has the most ExoPhones it can have.");
         }
         String paired = trimToNull(whatsappPhoneNumberId);
@@ -153,6 +154,23 @@ public class ExotelSettingsService {
     private int countExophones() {
         Integer n = jdbc.queryForObject("SELECT count(*) FROM exotel_config", Integer.class);
         return n == null ? 0 : n;
+    }
+
+    /**
+     * The most ExoPhones this tenant may have: the whole number in its tenant_setting row exophone_limit, read on each save.
+     * With no row, or a value that is not a whole number of 1 or more, it is {@link #DEFAULT_LIMIT}.
+     */
+    public int numberLimit() {
+        List<String> rows = jdbc.query("SELECT value FROM tenant_setting WHERE name = ?", (rs, i) -> rs.getString(1), LIMIT_SETTING);
+        if (rows.isEmpty()) {
+            return DEFAULT_LIMIT;
+        }
+        try {
+            int n = Integer.parseInt(rows.get(0).trim());
+            return n >= 1 ? n : DEFAULT_LIMIT;
+        } catch (NumberFormatException e) {
+            return DEFAULT_LIMIT;
+        }
     }
 
     private static String digits(String number) {

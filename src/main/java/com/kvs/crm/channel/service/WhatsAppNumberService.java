@@ -33,8 +33,9 @@ public class WhatsAppNumberService {
 
     static final String PROVIDER = "WHATSAPP";
     static final String AREA = "whatsapp.number";
-    /** The most numbers one tenant may have */
-    static final int LIMIT = 10;
+    /** The most numbers a tenant may have when its tenant_setting row {@link #LIMIT_SETTING} is not saved (see {@link #numberLimit()}) */
+    public static final int DEFAULT_LIMIT = 15;
+    static final String LIMIT_SETTING = "whatsapp_number_limit";
     private static final Pattern DIGITS = Pattern.compile("^[0-9]{5,20}$");
     private static final Pattern PIN = Pattern.compile("^[0-9]{6}$");
 
@@ -151,7 +152,7 @@ public class WhatsAppNumberService {
         }
 
         Optional<Row> existing = find(pnid);
-        if (existing.isEmpty() && countNumbers() >= LIMIT) {
+        if (existing.isEmpty() && countNumbers() >= numberLimit()) {
             throw ApiException.conflict("too_many_numbers", "This account already has the most WhatsApp numbers it can have.");
         }
         // Editing a saved number without a new token keeps the saved one; it is still checked with Meta.
@@ -427,6 +428,24 @@ public class WhatsAppNumberService {
     private int countNumbers() {
         Integer n = jdbc.queryForObject("SELECT count(*) FROM whatsapp_config", Integer.class);
         return n == null ? 0 : n;
+    }
+
+    /**
+     * The most WhatsApp numbers this tenant may have: the whole number in its tenant_setting row whatsapp_number_limit, read on
+     * each save so a change takes effect at once. With no row, or a value that is not a whole number of 1 or more, it is
+     * {@link #DEFAULT_LIMIT}. Set per tenant in the tenant's own database (no screen yet).
+     */
+    public int numberLimit() {
+        List<String> rows = jdbc.query("SELECT value FROM tenant_setting WHERE name = ?", (rs, i) -> rs.getString(1), LIMIT_SETTING);
+        if (rows.isEmpty()) {
+            return DEFAULT_LIMIT;
+        }
+        try {
+            int n = Integer.parseInt(rows.get(0).trim());
+            return n >= 1 ? n : DEFAULT_LIMIT;
+        } catch (NumberFormatException e) {
+            return DEFAULT_LIMIT;
+        }
     }
 
     private int countDefaults() {

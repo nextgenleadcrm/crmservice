@@ -299,7 +299,7 @@ public class EmbeddedSignupService {
                     "This WhatsApp Business Account is already connected to another account.", null);
         }
         Optional<Existing> existing = existing(pnid);
-        if (existing.isEmpty() && countNumbers() >= WhatsAppNumberService.LIMIT) {
+        if (existing.isEmpty() && countNumbers() >= numbers.numberLimit()) {
             throw refused(session.id(), HttpStatus.CONFLICT, "too_many_numbers",
                     "This account already has the most WhatsApp numbers it can have.", null);
         }

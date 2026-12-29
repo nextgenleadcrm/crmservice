@@ -38,12 +38,17 @@ public class AnswerReader {
         String language = chosen != null ? chosen : oneOf(node.path("language").asText(), AnswerSchema.LANGUAGES, "other");
         String reason = oneOf(node.path("reason").asText(), AnswerSchema.REASONS, "other");
         String reply = node.path("reply").asText("").strip();
+        String slot = node.path("slot").asText("").strip();
+        String text = firstReply && !reply.isEmpty() ? texts.disclosure(language) + "\n\n" + reply : reply;
         return switch (node.path("action").asText()) {
             case "emergency" -> new AgentAnswer(Action.EMERGENCY, texts.emergency(language), reason, language, Outcome.EMERGENCY);
             case "handoff" -> handoff("none".equals(reason) || AnswerSchema.DONE.equals(reason) ? "other" : reason, language, Outcome.HANDOFF);
             case "reply" -> reply.isEmpty() ? handoff("other", language, Outcome.UNUSABLE)
-                    : new AgentAnswer(Action.REPLY, firstReply ? texts.disclosure(language) + "\n\n" + reply : reply,
-                    "none", language, Outcome.REPLIED, AnswerSchema.DONE.equals(reason));
+                    : new AgentAnswer(Action.REPLY, text, "none", language, Outcome.REPLIED, AnswerSchema.DONE.equals(reason),
+                    slot.isEmpty() ? null : slot);
+            // The confirmation: the server sends it only after the booking succeeds, so it must not be empty
+            case "book" -> reply.isEmpty() ? handoff("booking", language, Outcome.UNUSABLE)
+                    : new AgentAnswer(Action.BOOK, text, "none", language, Outcome.REPLIED, false, null);
             default -> handoff("other", language, Outcome.UNUSABLE);
         };
     }

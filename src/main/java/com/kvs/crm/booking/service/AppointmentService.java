@@ -109,13 +109,30 @@ public class AppointmentService {
      */
     @Transactional
     public UUID bookForCustomer(UUID dealId, Instant startAt) {
-        Instant now = clock.instant();
         UUID contactId = lockLead(dealId);
         List<UUID> doctors = jdbc.query("SELECT doctor_id FROM deals WHERE id = ?", (rs, i) -> rs.getObject("doctor_id", UUID.class), dealId);
         UUID doctorId = doctors.isEmpty() ? null : doctors.get(0);
         if (doctorId == null) {
             throw ApiException.badRequest("no_doctor", "The lead has no doctor to book with");
         }
+        return bookLocked(dealId, contactId, doctorId, startAt, "BOT", "Booked by the customer in WhatsApp");
+    }
+
+    /**
+     * Books the time the AI agent offered and the customer agreed to (docs/plans/21-ai-agents.md, booking). The offer names the
+     * doctor, so the lead's doctor is changed to match. Same checks and same rows as the customer's own booking. Nothing is
+     * sent here: the agent sends its confirmation after this returns, and a refused time sends nothing but a handover.
+     */
+    @Transactional
+    public UUID bookForAgent(UUID dealId, UUID doctorId, Instant startAt) {
+        UUID contactId = lockLead(dealId);
+        jdbc.update("UPDATE deals SET doctor_id = ? WHERE id = ? AND doctor_id IS DISTINCT FROM ?", doctorId, dealId, doctorId);
+        return bookLocked(dealId, contactId, doctorId, startAt, "BOT", "Booked by the AI agent in WhatsApp");
+    }
+
+    /** The lead is locked; the booking is checked and written here. A refused time throws, and the transaction rolls back. */
+    private UUID bookLocked(UUID dealId, UUID contactId, UUID doctorId, Instant startAt, String source, String note) {
+        Instant now = clock.instant();
         requireNoUpcoming(dealId, now);
         DoctorTerms doctor = slots.requireBookable(doctorId, startAt);
         requireDoctorAtLeadBranch(dealId, doctorId);
@@ -127,8 +144,8 @@ public class AppointmentService {
             throw ApiException.conflict("SLOT_TAKEN", "That slot was just taken");
         }
         String tenant = tenant();
-        UUID id = insertRow(tenant, dealId, contactId, doctor, startAt, "BOT", null, null, null, now);
-        event(tenant, id, "BOOKED", null, "Booked by the customer in WhatsApp", now);
+        UUID id = insertRow(tenant, dealId, contactId, doctor, startAt, source, null, null, null, now);
+        event(tenant, id, "BOOKED", null, note, now);
         outcomes.appointmentBooked(dealId, doctor.speciality(), startAt, now);
         publishChange(tenant, dealId, "appointment.booked", id, "BOOKED");
         return id;

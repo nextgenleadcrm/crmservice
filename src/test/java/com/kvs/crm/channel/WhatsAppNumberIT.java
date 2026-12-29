@@ -310,6 +310,26 @@ class WhatsAppNumberIT {
     }
 
     @Test
+    void theNumberLimitComesFromTheTenantsOwnSettingAndIsFifteenWhenNoneIsSaved() {
+        assertThat(inTenant(() -> numbers.numberLimit())).as("no row: the default").isEqualTo(15);
+
+        inTenant(() -> numbers.save(admin, request(PNID, PIN)));
+        FakeMeta.reply("GET", "/v25.0/" + OTHER_PNID, 200,
+                "{\"display_phone_number\":\"+91 90000 00002\",\"verified_name\":\"Second line\",\"id\":\"" + OTHER_PNID + "\"}");
+        jdbc.update("INSERT INTO acmedata.tenant_setting (name, value, updated_by, updated_at) VALUES ('whatsapp_number_limit', '1', ?, now()) "
+                + "ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at", admin.id());
+        try {
+            assertThat(inTenant(() -> numbers.numberLimit())).as("the saved value").isOne();
+            ApiException refused = catchThrowableOfType(() -> inTenant(() -> numbers.save(admin, request(OTHER_PNID, null))),
+                    ApiException.class);
+            assertThat(refused.code()).isEqualTo("too_many_numbers");
+            assertThat(count("SELECT count(*) FROM acmedata.whatsapp_config")).as("the second number is not saved").isOne();
+        } finally {
+            jdbc.update("DELETE FROM acmedata.tenant_setting WHERE name = 'whatsapp_number_limit'");
+        }
+    }
+
+    @Test
     void resetRemovesTheNumberAndItsToken() {
         inTenant(() -> numbers.save(admin, request(PNID, PIN)));
 

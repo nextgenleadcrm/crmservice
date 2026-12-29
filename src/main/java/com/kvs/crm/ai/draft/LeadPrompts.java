@@ -65,7 +65,12 @@ public class LeadPrompts {
     }
 
     public AiPrompt prompt(Ready ready, Lead lead, List<Turn> turns) {
-        return PromptBuilder.build(business.profile().type(), ready.businessContext(), situation(lead, turns), turns);
+        return prompt(ready, lead, turns, null);
+    }
+
+    /** With booking (docs/plans/21-ai-agents.md) when {@code booking} is not null: the bookable times and the pending one */
+    public AiPrompt prompt(Ready ready, Lead lead, List<Turn> turns, PromptBuilder.Booking booking) {
+        return PromptBuilder.build(business.profile().type(), ready.businessContext(), situation(lead, turns), turns, booking);
     }
 
     /** The prompt of a flow's step, with what the admin wrote for the step */
