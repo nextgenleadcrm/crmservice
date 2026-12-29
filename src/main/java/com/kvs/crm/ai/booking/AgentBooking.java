@@ -1,10 +1,14 @@
 package com.kvs.crm.ai.booking;
 
+import com.kvs.crm.auth.service.LeadAccess;
+import com.kvs.crm.auth.service.UserDirectory.UserRef;
 import com.kvs.crm.booking.service.SlotService;
 import com.kvs.crm.booking.service.SlotService.DoctorTerms;
 import com.kvs.crm.routing.service.BusinessHours;
+import com.kvs.crm.web.ApiException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.Timestamp;
 import java.time.Clock;
@@ -65,17 +69,40 @@ public class AgentBooking {
     private final JdbcTemplate jdbc;
     private final SlotService slots;
     private final Clock clock;
+    private final LeadAccess access;
 
-    public AgentBooking(JdbcTemplate jdbc, SlotService slots, Clock clock) {
+    public AgentBooking(JdbcTemplate jdbc, SlotService slots, Clock clock, LeadAccess access) {
         this.jdbc = jdbc;
         this.slots = slots;
         this.clock = clock;
+        this.access = access;
     }
 
     /** True when the tenant has turned booking on. Read on each call, so a change applies at once. */
     public boolean enabled() {
         List<String> rows = jdbc.queryForList("SELECT value FROM tenant_setting WHERE name = ?", String.class, SETTING);
         return !rows.isEmpty() && "true".equals(rows.get(0).trim());
+    }
+
+    /** Managers and admins read whether the agent may book. No row saved means off. */
+    public boolean view(UserRef caller) {
+        access.requireManager(caller);
+        return enabled();
+    }
+
+    /** Admins only. Updates the tenant's one row and writes an audit row. Returns the value now saved. */
+    @Transactional
+    public boolean set(UserRef caller, Boolean on) {
+        access.requireAdmin(caller);
+        if (on == null) {
+            throw ApiException.badRequest("booking_enabled_required", "Say whether the agent may book (enabled: true or false).");
+        }
+        jdbc.update("INSERT INTO tenant_setting (name, value, updated_by, updated_at) VALUES (?, ?, ?, ?) "
+                + "ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at",
+                SETTING, String.valueOf(on), caller.id(), Timestamp.from(clock.instant()));
+        jdbc.update("INSERT INTO settings_audit (area, action, fields, outcome, changed_by) VALUES (?, 'saved', ?::text[], 'ok', ?)",
+                "ai.booking", "{enabled}", caller.id());
+        return enabled();
     }
 
     /**

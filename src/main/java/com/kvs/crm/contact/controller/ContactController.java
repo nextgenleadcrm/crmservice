@@ -35,27 +35,35 @@ public class ContactController {
         return contacts.list(currentUser.require(principal), q, branchId, consent);
     }
 
+    /** The registered business numbers, for the Contacts number filter */
+    @GetMapping("/numbers")
+    public List<ContactQueryService.BusinessNumber> numbers(Principal principal) {
+        return contacts.numbers(currentUser.require(principal));
+    }
+
     /** One page of the Contacts page: 25 contacts of the tab, with the count of every tab. Read only. */
     @GetMapping("/page")
     public ContactQueryService.ContactPage page(@RequestParam(required = false) String q,
                                                 @RequestParam(required = false) String branchId,
+                                                @RequestParam(required = false) String entryNumber,
                                                 @RequestParam(required = false) String tab,
                                                 @RequestParam(required = false) String sort,
                                                 @RequestParam(required = false) String dir,
                                                 @RequestParam(defaultValue = "1") int page,
                                                 Principal principal) {
-        return contacts.page(currentUser.require(principal), q, branchId, tab, sort, dir, page);
+        return contacts.page(currentUser.require(principal), q, branchId, entryNumber, tab, sort, dir, page);
     }
 
     /** Every contact of the tab, search and sort, not paged: the Contacts page's CSV download */
     @GetMapping("/export")
     public List<Map<String, Object>> export(@RequestParam(required = false) String q,
                                             @RequestParam(required = false) String branchId,
+                                            @RequestParam(required = false) String entryNumber,
                                             @RequestParam(required = false) String tab,
                                             @RequestParam(required = false) String sort,
                                             @RequestParam(required = false) String dir,
                                             Principal principal) {
-        return contacts.export(currentUser.require(principal), q, branchId, tab, sort, dir);
+        return contacts.export(currentUser.require(principal), q, branchId, entryNumber, tab, sort, dir);
     }
 
     @GetMapping("/{id}")
