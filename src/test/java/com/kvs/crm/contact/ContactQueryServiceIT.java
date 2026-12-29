@@ -255,4 +255,40 @@ class ContactQueryServiceIT {
     private static void TenantRun(Runnable call) {
         com.kvs.core.tenancy.TenantContext.runAs(TENANT, call);
     }
+
+    @Test
+    void theNumberFilterKeepsTheContactsWhoseLeadCameInOnThatNumber() {
+        String name = "Contact Kappa " + UUID.randomUUID();
+        UUID onWhatsApp = contactNamed(name + " whatsapp", true);
+        UUID onCall = contactNamed(name + " call", true);
+        UUID noNumber = contactNamed(name + " none", true);
+        conversation(onWhatsApp, MAIN_BRANCH);
+        conversation(onCall, MAIN_BRANCH);
+        conversation(noNumber, MAIN_BRANCH);
+        UUID dealWhatsApp = lead(jdbc, onWhatsApp, "product-a");
+        UUID dealCall = lead(jdbc, onCall, "product-a");
+        UUID dealNone = lead(jdbc, noNumber, "product-a");
+        jdbc.update("UPDATE acmedata.deals SET entry_number = ? WHERE id = ?", "1472233762638906", dealWhatsApp);
+        jdbc.update("UPDATE acmedata.deals SET entry_number = ? WHERE id = ?", "+919900000091", dealCall);
+        jdbc.update("UPDATE acmedata.deals SET entry_number = NULL WHERE id = ?", dealNone);
+
+        var whatsApp = TenantCall(() -> contacts.page(manager, name, null, "1472233762638906", "all", "last", "asc", 1));
+        assertThat(whatsApp.items()).extracting(m -> m.get("id")).containsExactly(onWhatsApp);
+        assertThat(whatsApp.counts().get("all")).isEqualTo(1);
+
+        var call = TenantCall(() -> contacts.page(manager, name, null, "+919900000091", "all", "last", "asc", 1));
+        assertThat(call.items()).extracting(m -> m.get("id")).containsExactly(onCall);
+
+        var none = TenantCall(() -> contacts.page(manager, name, null, "none", "all", "last", "asc", 1));
+        assertThat(none.items()).extracting(m -> m.get("id")).containsExactly(noNumber);
+
+        var everyone = TenantCall(() -> contacts.page(manager, name, null, null, "all", "last", "asc", 1));
+        assertThat(everyone.items()).hasSize(3);
+    }
+
+    @Test
+    void theNumbersFilterListsTheRegisteredWhatsAppNumber() {
+        List<ContactQueryService.BusinessNumber> numbers = TenantCall(() -> contacts.numbers(manager));
+        assertThat(numbers).extracting(ContactQueryService.BusinessNumber::entryNumber).contains("1472233762638906");
+    }
 }

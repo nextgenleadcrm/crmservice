@@ -1,5 +1,9 @@
 package com.kvs.crm.ai.playground;
 
+import com.kvs.crm.ai.booking.AgentBooking;
+import com.kvs.crm.ai.booking.AgentBooking.Offer;
+import com.kvs.crm.ai.booking.AgentBooking.Offers;
+import com.kvs.crm.ai.booking.AgentBooking.Pending;
 import com.kvs.crm.ai.config.AiConfigService;
 import com.kvs.crm.ai.config.AiConfigService.Ready;
 import com.kvs.crm.ai.config.AiRateLimiter;
@@ -36,6 +40,7 @@ import java.util.UUID;
 public class PlaygroundService {
 
     static final int MAX_TURNS = 20;
+    private static final String BOOKING_REASON = "booking";
     static final int MAX_CHARS = 2000;
 
     /** One message of the test chat: role is "user" (the customer) or "assistant" (the agent). toString shows no text. */
@@ -46,12 +51,29 @@ public class PlaygroundService {
         }
     }
 
-    /** {@code branchId} and {@code language}: what the customer chose; null when they have not */
-    public record ChatRequest(List<ChatMessage> messages, UUID branchId, String language) {
+    /**
+     * A time the agent offered in this chat. Nothing is stored: the browser sends it back with the next message, so the
+     * test can book it. The booking is only simulated.
+     */
+    public record PlayOffer(UUID doctorId, String doctorName, Instant startAt) {
+        Pending toPending() {
+            return new Pending(doctorId, doctorName, startAt, null);
+        }
     }
 
-    /** {@code knowledge}: the titles of the documents the agent was given */
-    public record ChatAnswer(String action, String reply, String reason, String language, String outcome, List<String> knowledge) {
+    /**
+     * {@code branchId} and {@code language}: what the customer chose; null when they have not. {@code pending}: the time the
+     * agent offered last, which the customer may agree to; null when none
+     */
+    public record ChatRequest(List<ChatMessage> messages, UUID branchId, String language, PlayOffer pending) {
+    }
+
+    /**
+     * {@code knowledge}: the titles of the documents the agent was given. {@code offer}: a time the agent offered in this
+     * reply (the browser keeps it as pending), null when none. {@code booked}: the agent would book the pending time now
+     */
+    public record ChatAnswer(String action, String reply, String reason, String language, String outcome, List<String> knowledge,
+                             PlayOffer offer, boolean booked) {
         @Override
         public String toString() {
             return "ChatAnswer[" + action + ", " + reason + ", " + outcome + "]";
@@ -59,6 +81,7 @@ public class PlaygroundService {
     }
 
     private final AiConfigService config;
+    private final AgentBooking agentBooking;
     private final AgentRunner agent;
     private final AiRateLimiter limiter;
     private final AiProperties props;
@@ -69,10 +92,11 @@ public class PlaygroundService {
     private final Clock clock;
     private final BusinessSettings business;
 
-    public PlaygroundService(AiConfigService config, AgentRunner agent, AiRateLimiter limiter, AiProperties props,
+    public PlaygroundService(AiConfigService config, AgentBooking agentBooking, AgentRunner agent, AiRateLimiter limiter, AiProperties props,
                              KnowledgeSearch knowledge, LeadAccess access, BusinessHours hours, JdbcTemplate jdbc, Clock clock,
                              BusinessSettings business) {
         this.config = config;
+        this.agentBooking = agentBooking;
         this.agent = agent;
         this.limiter = limiter;
         this.props = props;
@@ -101,12 +125,57 @@ public class PlaygroundService {
         KnowledgeSearch.Found found = knowledge.find(turns, request.branchId());
         Situation situation = new Situation(language, branch, week.isOpen(now), week.describeOpening(now), found.texts());
         boolean firstReply = turns.stream().noneMatch(t -> t.role() == Role.AGENT);
+        // Booking follows the tenant's setting, as for a real customer; the offers are read but nothing is written
+        boolean booking = agentBooking.enabled();
+        Offers offers = booking ? agentBooking.offersFor(request.branchId()) : null;
+        Pending pending = booking && request.pending() != null ? request.pending().toPending() : null;
+        PromptBuilder.Booking bookingPart = booking
+                ? new PromptBuilder.Booking(offers.offers().stream().map(o -> o.code() + " = " + o.describe()).toList(),
+                        pending == null ? null : pending.describe())
+                : null;
         AgentAnswer answer = agent.ask(new Call(Mode.PLAYGROUND, caller.id(), null), ready,
-                PromptBuilder.build(business.profile().type(), ready.businessContext(), situation, turns), firstReply);
+                PromptBuilder.build(business.profile().type(), ready.businessContext(), situation, turns, bookingPart), firstReply);
+        return outcome(answer, ready, language, offers, pending, found.titles());
+    }
+
+    /** What the real agent would send, and what it would store (nothing here) */
+    private ChatAnswer outcome(AgentAnswer answer, Ready ready, String language, Offers offers, Pending pending, List<String> titles) {
+        String lang = language != null ? language : answer.language();
+        Offer offer = null;
+        String action = answer.action().name();
+        String reason = answer.reason();
+        String reply = answer.reply();
+        boolean booked = false;
+        switch (answer.action()) {
+            case REPLY -> {
+                if (offers != null && answer.slot() != null) {
+                    offer = offers.find(answer.slot()).orElse(null);
+                    if (offer == null) {
+                        action = Action.HANDOFF.name();
+                        reason = BOOKING_REASON;
+                    }
+                }
+            }
+            case BOOK -> {
+                if (pending != null) {
+                    booked = true;
+                    reply = answer.reply() + "\n\nAppointment: " + pending.describe();
+                } else {
+                    action = Action.HANDOFF.name();
+                    reason = BOOKING_REASON;
+                }
+            }
+            default -> { }
+        }
+        if (offer != null) {
+            reply = answer.reply() + "\n\nAppointment: " + offer.describe();
+        }
         // As in an automatic reply: the customer is told that a person will answer
-        String reply = answer.action() == Action.HANDOFF ? ready.texts().handover(language != null ? language : answer.language()) : answer.reply();
-        return new ChatAnswer(answer.action().name(), reply, answer.reason(), answer.language(), answer.outcome().name(),
-                found.titles());
+        if (Action.HANDOFF.name().equals(action)) {
+            reply = ready.texts().handover(lang);
+        }
+        PlayOffer out = offer == null ? null : new PlayOffer(offer.doctorId(), offer.doctorName(), offer.startAt());
+        return new ChatAnswer(action, reply, reason, answer.language(), answer.outcome().name(), titles, out, booked);
     }
 
     private static List<Turn> turns(List<ChatMessage> messages) {

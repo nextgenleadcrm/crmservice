@@ -1,5 +1,6 @@
 package com.kvs.crm.ai;
 
+import com.kvs.crm.ai.booking.AgentBooking;
 import com.kvs.crm.ai.config.AiConfigService;
 import com.kvs.crm.ai.config.AiConfigService.ConfigView;
 import com.kvs.crm.ai.config.AiConfigService.SaveRequest;
@@ -30,12 +31,22 @@ public class AiController {
     private final AiUsageService usage;
     private final SettingsRateLimiter limiter;
     private final CurrentUser currentUser;
+    private final AgentBooking booking;
 
-    public AiController(AiConfigService config, AiUsageService usage, SettingsRateLimiter limiter, CurrentUser currentUser) {
+    public AiController(AiConfigService config, AiUsageService usage, SettingsRateLimiter limiter, CurrentUser currentUser,
+                        AgentBooking booking) {
         this.config = config;
         this.usage = usage;
         this.limiter = limiter;
         this.currentUser = currentUser;
+        this.booking = booking;
+    }
+
+    /** Whether the agent may book appointments (docs/plans/21-ai-agents.md, booking) */
+    public record BookingSetting(boolean enabled) {
+    }
+
+    public record BookingBody(Boolean enabled) {
     }
 
     @GetMapping("/config")
@@ -61,6 +72,18 @@ public class AiController {
         UserRef caller = currentUser.require(principal);
         limiter.check(caller.id());
         return config.test(caller, body);
+    }
+
+    @GetMapping("/booking")
+    public BookingSetting booking(Principal principal) {
+        return new BookingSetting(booking.view(currentUser.require(principal)));
+    }
+
+    @PutMapping("/booking")
+    public BookingSetting saveBooking(@RequestBody(required = false) BookingBody body, Principal principal) {
+        UserRef caller = currentUser.require(principal);
+        limiter.check(caller.id());
+        return new BookingSetting(booking.set(caller, body == null ? null : body.enabled()));
     }
 
     @GetMapping("/usage")

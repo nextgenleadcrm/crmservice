@@ -113,7 +113,7 @@ class AiProviderHttpTest {
         assertThat(body.path("output_config").path("effort").asText()).isEqualTo("low");
         JsonNode schema = body.path("output_config").path("format").path("schema");
         assertThat(schema.path("additionalProperties").isBoolean()).isTrue();
-        assertThat(schema.path("properties").path("action").path("enum")).hasSize(3);
+        assertThat(schema.path("properties").path("action").path("enum")).hasSize(4);
         assertThat(body.path("messages")).hasSize(3);
         assertThat(body.path("messages").path(1).path("role").asText()).isEqualTo("assistant");
         assertThat(body.has("temperature")).isFalse();

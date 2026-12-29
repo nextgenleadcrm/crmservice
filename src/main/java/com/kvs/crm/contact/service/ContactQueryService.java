@@ -4,6 +4,7 @@ import com.kvs.crm.auth.service.LeadAccess;
 import com.kvs.crm.channel.service.PhoneHistory;
 import com.kvs.crm.auth.service.UserDirectory.UserRef;
 import com.kvs.crm.campaign.service.BroadcastLinks;
+import com.kvs.crm.sales.service.LeadQueryService;
 import com.kvs.crm.web.ApiException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
@@ -42,6 +43,8 @@ public class ContactQueryService {
     public record ContactPage(List<Map<String, Object>> items, int total, int page, int pages, Map<String, Integer> counts) {
     }
 
+    /** The value of entryNumber that asks for the contacts whose leads came in on no known number */
+    private static final String NO_NUMBER = LeadQueryService.NO_NUMBER;
     private static final String SCOPE_CV = " AND cv.branch_id IN (SELECT ub.branch_id FROM user_branch ub WHERE ub.user_id = CAST(? AS uuid))";
     private static final String SCOPE_DEAL = " AND d.branch_id IN (SELECT ub.branch_id FROM user_branch ub WHERE ub.user_id = CAST(? AS uuid))";
 
@@ -78,7 +81,7 @@ public class ContactQueryService {
                 args.add(caller.id().toString());
             }
         }
-        StringBuilder where = baseWhere(caller, branchId, q, args);
+        StringBuilder where = baseWhere(caller, branchId, null, q, args);
         if (consent != null && !consent.isBlank()) {
             switch (consent) {
                 case "yes" -> where.append(" AND c.consent_at IS NOT NULL");
@@ -101,23 +104,47 @@ public class ContactQueryService {
         return rows;
     }
 
-    /** One page of the Contacts page: the rows of the tab, 25 at a time, with the count of every tab for the same search */
+    /** A registered business number for the Contacts filter: a WhatsApp number or an ExoPhone, as Settings lists them */
+    public record BusinessNumber(String entryNumber, String channel, String label, String phone) {
+    }
+
+    /** The numbers the business has registered. Managers only; the same numbers for every branch. */
+    public List<BusinessNumber> numbers(UserRef caller) {
+        access.requireManager(caller);
+        return jdbc.query("SELECT wn.phone_number_id AS entry_number, 'WHATSAPP' AS channel, "
+                        + "COALESCE(NULLIF(wn.label, ''), wn.display_phone) AS label, wn.display_phone AS phone FROM whatsapp_config wn "
+                        + "UNION ALL SELECT xn.exophone, 'CALL', COALESCE(NULLIF(xn.label, ''), xn.exophone), xn.exophone FROM exotel_config xn "
+                        + "ORDER BY label",
+                (rs, i) -> new BusinessNumber(rs.getString("entry_number"), rs.getString("channel"), rs.getString("label"), rs.getString("phone")));
+    }
+
+    /** One page of the Contacts page for every number */
     public ContactPage page(UserRef caller, String q, String branchId, String tab, String sort, String dir, int page) {
+        return page(caller, q, branchId, null, tab, sort, dir, page);
+    }
+
+    /** Every contact of the tab for every number: the CSV download without the number filter */
+    public List<Map<String, Object>> export(UserRef caller, String q, String branchId, String tab, String sort, String dir) {
+        return export(caller, q, branchId, null, tab, sort, dir);
+    }
+
+    /** One page of the Contacts page: the rows of the tab, 25 at a time, with the count of every tab for the same search and number */
+    public ContactPage page(UserRef caller, String q, String branchId, String entryNumber, String tab, String sort, String dir, int page) {
         access.requireManager(caller);
         String current = tabOf(tab);
-        Map<String, Integer> counts = counts(caller, q, branchId);
+        Map<String, Integer> counts = counts(caller, q, branchId, entryNumber);
         int total = counts.get(current);
         int pages = Math.max(1, (total + PAGE_SIZE - 1) / PAGE_SIZE);
         int at = Math.max(1, page);
         long offset = (long) (at - 1) * PAGE_SIZE;
-        List<Map<String, Object>> items = rows(caller, q, branchId, current, sort, dir, " LIMIT " + PAGE_SIZE + " OFFSET " + offset);
+        List<Map<String, Object>> items = rows(caller, q, branchId, entryNumber, current, sort, dir, " LIMIT " + PAGE_SIZE + " OFFSET " + offset);
         return new ContactPage(items, total, at, pages, counts);
     }
 
     /** Every contact of the tab for the search, branch and sort, not cut into pages: the CSV download */
-    public List<Map<String, Object>> export(UserRef caller, String q, String branchId, String tab, String sort, String dir) {
+    public List<Map<String, Object>> export(UserRef caller, String q, String branchId, String entryNumber, String tab, String sort, String dir) {
         access.requireManager(caller);
-        return rows(caller, q, branchId, tabOf(tab), sort, dir, "");
+        return rows(caller, q, branchId, entryNumber, tabOf(tab), sort, dir, "");
     }
 
     private static String tabOf(String tab) {
@@ -125,7 +152,7 @@ public class ContactQueryService {
     }
 
     /** The search, the branch and what the caller may see; the parameters go into args in the order of the SQL */
-    private StringBuilder baseWhere(UserRef caller, String branchId, String q, List<Object> args) {
+    private StringBuilder baseWhere(UserRef caller, String branchId, String entryNumber, String q, List<Object> args) {
         boolean all = caller.isAdmin();
         StringBuilder where = new StringBuilder(" WHERE 1 = 1");
         if (!all) {
@@ -144,6 +171,15 @@ public class ContactQueryService {
             where.append(" AND EXISTS (SELECT 1 FROM conversations cvb WHERE cvb.contact_id = c.id AND cvb.branch_id = CAST(? AS uuid))");
             args.add(branchId);
         }
+        if (entryNumber != null && !entryNumber.isBlank()) {
+            // The contacts with a lead that came in on this number (deals.entry_number, as the queue's number chips)
+            if (NO_NUMBER.equals(entryNumber)) {
+                where.append(" AND EXISTS (SELECT 1 FROM deals dn WHERE dn.contact_id = c.id AND (dn.entry_number IS NULL OR dn.entry_number = ''))");
+            } else {
+                where.append(" AND EXISTS (SELECT 1 FROM deals dn WHERE dn.contact_id = c.id AND dn.entry_number = ?)");
+                args.add(entryNumber);
+            }
+        }
         if (q != null && !q.isBlank()) {
             where.append(" AND (c.name ILIKE ? OR c.phone ILIKE ?)");
             args.add("%" + q.trim() + "%");
@@ -158,7 +194,7 @@ public class ContactQueryService {
     }
 
     /** How many contacts each tab holds for the search and branch: one query, the tabs as FILTER counts */
-    private Map<String, Integer> counts(UserRef caller, String q, String branchId) {
+    private Map<String, Integer> counts(UserRef caller, String q, String branchId, String entryNumber) {
         boolean all = caller.isAdmin();
         String me = caller.id().toString();
         List<Object> args = new ArrayList<>();
@@ -172,7 +208,7 @@ public class ContactQueryService {
             args.add(me);
             args.add(me);
         }
-        StringBuilder where = baseWhere(caller, branchId, q, args);
+        StringBuilder where = baseWhere(caller, branchId, entryNumber, q, args);
         return jdbc.queryForObject(select + where, (rs, i) -> {
             Map<String, Integer> counts = new LinkedHashMap<>();
             counts.put("all", rs.getInt("n_all"));
@@ -188,7 +224,7 @@ public class ContactQueryService {
      * The rows of one tab, sorted as the columns of the page sort them (dir asc is the page's first order: newest message,
      * A to Z, leads nobody owns first), with the open leads on each. limit is "" for every row, or a LIMIT/OFFSET clause.
      */
-    private List<Map<String, Object>> rows(UserRef caller, String q, String branchId, String tab, String sort, String dir, String limit) {
+    private List<Map<String, Object>> rows(UserRef caller, String q, String branchId, String entryNumber, String tab, String sort, String dir, String limit) {
         boolean all = caller.isAdmin();
         String me = caller.id().toString();
         String cvScope = all ? "" : SCOPE_CV;
@@ -201,7 +237,7 @@ public class ContactQueryService {
                 args.add(me);
             }
         }
-        StringBuilder where = baseWhere(caller, branchId, q, args);
+        StringBuilder where = baseWhere(caller, branchId, entryNumber, q, args);
         switch (tab) {
             case "openLead" -> where.append(" AND ").append(openDeal(all, ""));
             case "noOwner" -> where.append(" AND ").append(openDeal(all, " AND d.assigned_to IS NULL"));

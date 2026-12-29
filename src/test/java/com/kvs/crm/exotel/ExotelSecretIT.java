@@ -111,6 +111,25 @@ class ExotelSecretIT {
     }
 
     @Test
+    void theExophoneLimitComesFromTheTenantsOwnSettingAndIsTenWhenNoneIsSaved() {
+        assertThat(inTenant(() -> exotel.numberLimit())).as("no row: the default").isEqualTo(10);
+
+        inTenant(() -> exotel.saveExophone(admin, EXOPHONE));
+        jdbc.update("INSERT INTO acmedata.tenant_setting (name, value, updated_by, updated_at) VALUES ('exophone_limit', '1', ?, now()) "
+                + "ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at", admin.id());
+        try {
+            assertThat(inTenant(() -> exotel.numberLimit())).as("the saved value").isOne();
+            ApiException refused = catchThrowableOfType(() -> inTenant(() -> exotel.saveExophone(admin, OTHER_EXOPHONE)),
+                    ApiException.class);
+            assertThat(refused.code()).isEqualTo("too_many_numbers");
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM acmedata.exotel_config", Integer.class))
+                    .as("the second ExoPhone is not saved").isOne();
+        } finally {
+            jdbc.update("DELETE FROM acmedata.tenant_setting WHERE name = 'exophone_limit'");
+        }
+    }
+
+    @Test
     void anExophoneMustBeInternationalAndAnotherOneAddsToTheTenant() {
         ApiException bad = catchThrowableOfType(() -> inTenant(() -> exotel.saveExophone(admin, "09900000092")), ApiException.class);
         assertThat(bad.code()).isEqualTo("exophone_not_e164");

@@ -664,12 +664,15 @@ CREATE TABLE channel_secret (
 -- ===== tenant settings that are not secrets: the WhatsApp Billing tab's two switches (docs/plans/18-second-tenant.md, B2)
 -- and whether leads can be Buy leads (lead_buy_enabled, docs/plans/22-buy-switch.md; no row = on), and the languages of the booking messages
 -- (window_message_languages, codes with commas, WindowMessages; no row = en,hi,ne), and the kind of business with the word for the
--- people booked (business_type, booking_word, docs/plans/40-business-type.md; no row = hospital and doctor) =====
+-- people booked (business_type, booking_word, docs/plans/40-business-type.md; no row = hospital and doctor); and how many
+-- WhatsApp numbers the tenant may have (whatsapp_number_limit, docs/plans/10-multiple-numbers.md; no row = 15), and how many
+-- ExoPhones (exophone_limit; no row = 10) =====
 -- Each tenant chooses its own, so they sit in its schema. The service's public address is not here: it is one value for the
 -- whole platform, in common.platform_setting.
 CREATE TABLE tenant_setting (
     name        text        PRIMARY KEY CHECK (name IN ('billing_template_outside_window', 'billing_spend_alert', 'lead_buy_enabled', 'brand_logo_key', 'window_message_languages',
-                                                             'business_type', 'booking_word')),
+                                                             'business_type', 'booking_word', 'whatsapp_number_limit', 'exophone_limit',
+                                                             'ai_booking_enabled')),
     value       text        NOT NULL,
     updated_by  uuid        NOT NULL,
     updated_at  timestamptz NOT NULL DEFAULT now()
@@ -1088,6 +1091,9 @@ ALTER TABLE conversations ADD COLUMN IF NOT EXISTS ai_paused_reason text;       
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS ai_handoff_reason text;                              -- a code, never a patient's words; the web app has the sentence
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS ai_reply_count int NOT NULL DEFAULT 0;               -- the agent's replies since a new lead or a person's message
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS ai_answered_message_id uuid;                         -- the last message it answered: a repeated job never answers twice
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS ai_offer_doctor_id uuid;                          -- a time the agent offered and may book when the customer agrees (docs/plans/21-ai-agents.md, booking)
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS ai_offer_start_at timestamptz;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS ai_offer_expires_at timestamptz;
 ALTER TABLE conversations DROP CONSTRAINT IF EXISTS conversations_ai_paused_reason_check;
 ALTER TABLE conversations ADD CONSTRAINT conversations_ai_paused_reason_check CHECK (ai_paused_reason IN ('HANDOFF', 'MANAGER'));
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS ai_generated boolean NOT NULL DEFAULT false;              -- the agent sent it on its own

@@ -244,6 +244,38 @@ public class FlowEngine {
         return runs.isEmpty() ? null : runs.get(0);
     }
 
+    /**
+     * The AI agent's booking request: starts the ACTIVE appointment flow for the lead's language (4a Hindi, 4b Nepali, 4c
+     * English and any other language), the lead's branch's own first. Returns false when no such flow can start, so the caller
+     * hands the lead to a person. A failed first step routes the lead, as for any run.
+     */
+    public boolean startAppointment(UUID dealId, Instant now) {
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT d.contact_id, d.branch_id, c.language FROM deals d "
+                + "JOIN contacts c ON c.id = d.contact_id WHERE d.id = ?", dealId);
+        if (rows.isEmpty()) {
+            return false;
+        }
+        Map<String, Object> row = rows.get(0);
+        String language = (String) row.get("language");
+        String prefix = switch (language == null ? "" : language) {
+            case "hi" -> "4a.";
+            case "ne" -> "4b.";
+            default -> "4c.";
+        };
+        List<UUID> flows = jdbc.queryForList("SELECT id FROM flow WHERE status = 'ACTIVE' AND trigger_type = 'MANUAL' "
+                + "AND name LIKE ? AND (branch_id IS NULL OR branch_id = ?) ORDER BY branch_id NULLS LAST, created_at LIMIT 1",
+                UUID.class, prefix + "%", row.get("branch_id"));
+        if (flows.isEmpty()) {
+            return false;
+        }
+        Flow flow = flow(flows.get(0));
+        if (flow.entryKey() == null) {
+            return false;
+        }
+        Outcome outcome = startRun(flow, (UUID) row.get("contact_id"), dealId, "ai_booking", Map.of(), now, true);
+        return outcome != Outcome.FAILED;
+    }
+
     /** Whether the lead's conversation had a customer message in the last 24 hours (free-form messages are allowed) */
     public boolean windowOpen(UUID dealId, Instant now) {
         List<Timestamp> last = jdbc.queryForList("SELECT c.last_inbound_at FROM deals d JOIN conversations c ON c.id = d.conversation_id "

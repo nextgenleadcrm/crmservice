@@ -68,6 +68,10 @@ public class DraftService {
 
         // No disclosure line: a person reads it, changes it and sends it as their own
         AgentAnswer answer = agent.ask(new Call(Mode.DRAFT, caller.id(), dealId), ready, prompts.prompt(ready, lead, turns), false);
+        // Booking is not on for a rep's draft: a booking answer is a handover, and its text is not offered
+        if (answer.action() == AgentAnswer.Action.BOOK) {
+            return new Draft(AgentAnswer.Action.HANDOFF.name(), "", "booking");
+        }
         return new Draft(answer.action().name(), answer.reply(), answer.reason());
     }
 }
