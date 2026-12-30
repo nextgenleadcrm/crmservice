@@ -49,9 +49,9 @@ public class TeamBoard {
     }
 
     /**
-     * The tenant's active managers and admins for the Team page: name, role, branches and open leads. They have no capacity or
-     * shift, since the engine gives leads only to reps. An admin is listed too, but nobody changes an admin here (UserAdminService).
-     * The email and phone are for the admin's editor, so only an admin gets them.
+     * The tenant's active managers and admins for the Team page: name, role (MANAGER or ADMIN), branches and open leads. They
+     * have no capacity or shift, since the engine gives leads only to reps. The email and phone are for the admin's editor, so
+     * only an admin gets them.
      */
     public List<Map<String, Object>> managers(boolean withContact) {
         Map<UUID, List<Map<String, Object>>> branchesByUser = branchesByUser();

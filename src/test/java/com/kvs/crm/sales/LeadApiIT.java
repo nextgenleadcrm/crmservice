@@ -514,7 +514,8 @@ class LeadApiIT {
         var seenByAdmin = (java.util.List<java.util.Map<String, Object>>) TenantContext.callAs(TENANT, () -> routing.managers(admin)).getBody();
 
         assertThat(seenByAdmin).extracting(m -> m.get("userId")).contains(MANAGER).doesNotContain(RAVI, MEENA)
-                .hasSize(jdbc.queryForObject("SELECT count(*) FROM common.users WHERE role = 'MANAGER' AND active AND tenant_id = ?", Integer.class, TENANT));
+                .hasSize(jdbc.queryForObject("SELECT count(*) FROM common.users WHERE role IN ('MANAGER', 'ADMIN') AND active AND tenant_id = ?", Integer.class, TENANT));
+        assertThat(seenByAdmin).filteredOn(m -> "ADMIN".equals(m.get("role"))).isNotEmpty();
         assertThat(seenByAdmin).filteredOn(m -> MANAGER.equals(m.get("userId"))).singleElement()
                 .satisfies(m -> assertThat(m).containsEntry("activeLeads", 1L).containsEntry("email", manager.getName()).containsKeys("phone", "branches"));
         assertThat(seenByManager).hasSameSizeAs(seenByAdmin).allSatisfy(m -> assertThat(m).doesNotContainKeys("email", "phone"));
