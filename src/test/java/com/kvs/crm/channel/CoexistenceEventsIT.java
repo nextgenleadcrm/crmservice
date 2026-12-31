@@ -8,6 +8,9 @@ import com.kvs.crm.channel.job.WhatsAppInboundJob;
 import com.kvs.crm.channel.service.WebhookIntake;
 import com.kvs.crm.channel.service.WhatsAppAccountUpdates;
 import com.kvs.crm.routing.RoutingFixtures;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
+
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -18,6 +21,7 @@ import com.kvs.crm.inbox.service.WhatsAppCallService;
 import com.kvs.crm.web.ApiException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
@@ -55,6 +59,8 @@ class CoexistenceEventsIT {
     @Autowired WhatsAppNumberService numbers;
     @Autowired WhatsAppCallService calls;
     @Autowired KpiService kpis;
+    @Autowired com.kvs.crm.automation.service.FlowSettingsService flowSettings;
+    @MockBean com.kvs.crm.channel.service.WhatsAppClient whatsapp;
     @Autowired com.kvs.crm.sales.service.LeadQueryService leadQueries;
     @Autowired com.kvs.crm.contact.service.ContactQueryService contactQueries;
     @Autowired ObjectMapper json;
@@ -62,6 +68,9 @@ class CoexistenceEventsIT {
 
     @BeforeEach
     void setUp() {
+        // Meta refuses the bot's question unless a test says otherwise, so a new lead is routed at once
+        org.mockito.Mockito.doThrow(new IllegalStateException("no Meta in tests"))
+                .when(whatsapp).sendButtons(anyString(), anyString(), anyString(), anyList());
         cleanData();
         RoutingFixtures.cleanLeads(jdbc);
         RoutingFixtures.tenantNumber(jdbc, PLAIN_PNID, true);
@@ -93,6 +102,8 @@ class CoexistenceEventsIT {
         jdbc.update("DELETE FROM " + SCHEMA + ".alert WHERE message LIKE 'WhatsApp disconnected%'");
         jdbc.update("DELETE FROM " + SCHEMA + ".whatsapp_config WHERE phone_number_id = ?", PNID);
         jdbc.update("DELETE FROM common.channel_number WHERE provider = 'WHATSAPP' AND external_id = ?", PNID);
+        jdbc.update("DELETE FROM " + SCHEMA + ".flow_settings");
+        jdbc.update("DELETE FROM " + SCHEMA + ".flow");
     }
 
     // ---- history --------------------------------------------------------------------------------------------------------
@@ -255,6 +266,37 @@ class CoexistenceEventsIT {
     }
 
     @Test
+    void anAutomaticMessageFromThePhoneLeavesTheFlowAndTheSlaRunning() throws Exception {
+        useLeadIntakeFlow();
+        runEvent(inbound(CUSTOMER, "wamid.CX-IN4", "Hello"));
+        assertThat(flowRuns(CUSTOMER, "ACTIVE")).as("the new-lead flow is waiting").isEqualTo(1);
+        long wrote = customerWroteAt("wamid.CX-IN4");
+
+        // The greeting, a moment after the customer's message; and one stamped just before it was processed here
+        runEvent(echo("wamid.CX-AUTO1", CUSTOMER, "Thank you for contacting us", wrote + 2),
+                echo("wamid.CX-AUTO2", CUSTOMER, "We are away", wrote - 2));
+
+        assertThat(count("SELECT count(*) FROM acmedata.messages WHERE message_id LIKE 'wamid.CX-AUTO%' AND sender_type = 'phone_app'"))
+                .as("still shown in the thread").isEqualTo(2);
+        assertThat(flowRuns(CUSTOMER, "ACTIVE")).isEqualTo(1);
+        assertThat(lead(CUSTOMER, "d.first_response_at IS NULL")).as("nobody has replied").isTrue();
+    }
+
+    @Test
+    void aReplyTypedOnThePhoneEndsTheFlowAndTheLeadIsRouted() throws Exception {
+        useLeadIntakeFlow();
+        runEvent(inbound(CUSTOMER, "wamid.CX-IN5", "Hello"));
+        assertThat(flowRuns(CUSTOMER, "ACTIVE")).isEqualTo(1);
+
+        runEvent(echo("wamid.CX-HUMAN", CUSTOMER, "Which day suits you?", customerWroteAt("wamid.CX-IN5") + 60));
+
+        assertThat(flowRuns(CUSTOMER, "TAKEN_OVER")).isEqualTo(1);
+        assertThat(lead(CUSTOMER, "d.first_response_at IS NOT NULL")).isTrue();
+        assertThat(lead(CUSTOMER, "d.assigned_to IS NOT NULL OR EXISTS (SELECT 1 FROM acmedata.lead_routing lr "
+                + "WHERE lr.deal_id = d.id AND lr.queued_at IS NOT NULL)")).as("somebody gets the lead, or it waits in the queue").isTrue();
+    }
+
+    @Test
     void aNumberThatAnswersFirstOnThePhoneSendsNoBotOrFlowMessage() throws Exception {
         jdbc.update("UPDATE acmedata.whatsapp_config SET answers_first = 'PHONE_APP' WHERE phone_number_id = ?", PNID);
 
@@ -357,6 +399,29 @@ class CoexistenceEventsIT {
 
     private UserRef admin() {
         return new UserRef(jdbc.queryForObject("SELECT id FROM common.users WHERE email = 'admin@test'", UUID.class), "ADMIN");
+    }
+
+    /** When the customer's message was processed here, in Meta's epoch seconds: the echo's clock is counted from it */
+    private long customerWroteAt(String messageId) {
+        return jdbc.queryForObject("SELECT floor(extract(epoch FROM created_at))::bigint FROM acmedata.messages WHERE message_id = ?",
+                Long.class, messageId);
+    }
+
+    /** New leads are asked by the "Lead intake" flow, whose first question the mocked Meta accepts */
+    private void useLeadIntakeFlow() {
+        jdbc.update("INSERT INTO " + SCHEMA + ".flow_settings (tenant_id, engine) VALUES (?, 'FLOW')", TENANT);
+        TenantContext.runAs(TENANT, () -> flowSettings.ensureLeadIntake(null, TestClockConfig.MONDAY_11_IST));
+        org.mockito.Mockito.doReturn("wamid.CX-ASK").when(whatsapp).sendButtons(anyString(), anyString(), anyString(), anyList());
+    }
+
+    private long flowRuns(String phone, String status) {
+        return count("SELECT count(*) FROM acmedata.flow_run r JOIN acmedata.contacts c ON c.id = r.contact_id "
+                + "WHERE c.phone_normalized = ? AND r.status = ?", phone, status);
+    }
+
+    private Boolean lead(String phone, String condition) {
+        return jdbc.queryForObject("SELECT " + condition + " FROM acmedata.deals d JOIN acmedata.contacts c ON c.id = d.contact_id "
+                + "WHERE c.phone_normalized = ?", Boolean.class, phone);
     }
 
     private static String inbound(String from, String id, String text) {

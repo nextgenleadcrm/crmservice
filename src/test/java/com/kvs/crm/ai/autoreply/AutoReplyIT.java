@@ -288,6 +288,18 @@ class AutoReplyIT {
     }
 
     @Test
+    void anAutomaticMessageFromThePhoneDoesNotSilenceTheAgent() {
+        owns(jdbc, deal, RAVI);
+        shift(RAVI, false);
+        says("customer", "Hello", -600);
+        says("phone_app", "Thank you for contacting us", -598); // the Business app's greeting
+
+        run(says("customer", "Timings?", 0));
+
+        verify(gateway, times(1)).generate(any(), any());
+    }
+
+    @Test
     void aPersonWhoWroteInTheLastHalfHourIsStillAnswering() {
         owns(jdbc, deal, RAVI);
         shift(RAVI, false);
