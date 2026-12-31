@@ -5,6 +5,8 @@ import com.kvs.crm.channel.service.SendingNumber;
 import com.kvs.crm.channel.service.TemplateBindings;
 import com.kvs.crm.channel.service.TemplateBindings.Purpose;
 import com.kvs.crm.channel.service.WhatsAppClient;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -16,6 +18,8 @@ import org.springframework.stereotype.Component;
  */
 @Component
 public class WhatsAppRecoveryCodeSender implements RecoveryCodeSender {
+
+    private static final Logger log = LoggerFactory.getLogger(WhatsAppRecoveryCodeSender.class);
 
     private final WhatsAppClient client;
     private final SendingNumber sending;
@@ -39,7 +43,9 @@ public class WhatsAppRecoveryCodeSender implements RecoveryCodeSender {
         TenantContext.runAs(tenantId, () -> {
             String from = sending.forTenant();
             String template = bindings.name(Purpose.PASSWORD_RECOVERY);
-            client.sendAuthenticationTemplate(from, phoneDigits, template, language, code, copyCodeButton);
+            String messageId = client.sendAuthenticationTemplate(from, phoneDigits, template, language, code, copyCodeButton);
+            // Meta's message ID, so a send that never arrives can be looked up in WhatsApp Manager. No phone number or code is logged.
+            log.info("Password recovery code accepted by WhatsApp: tenant {}, template {}, message {}", tenantId, template, messageId);
         });
     }
 }
