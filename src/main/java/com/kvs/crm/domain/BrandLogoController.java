@@ -19,7 +19,7 @@ import java.security.Principal;
 import java.time.Duration;
 
 /**
- * The sign-in logo: uploaded and removed by an admin (Settings → Session → Brand), and read by the sign-in page on the tenant's
+ * The sign-in logo: uploaded and removed by an admin (Settings → Your Organization → Brand), and read by the sign-in page on the tenant's
  * own address. The read is public, so it answers only for the tenant that owns the host; it never takes a tenant from the URL.
  */
 @RestController
