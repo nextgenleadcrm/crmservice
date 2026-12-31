@@ -1,5 +1,6 @@
 package com.kvs.crm.ai.autoreply;
 
+import com.kvs.crm.channel.service.CoexistenceEvents;
 import com.kvs.crm.ai.provider.AiProperties;
 import com.kvs.crm.inbox.service.ConversationAgent;
 import com.kvs.crm.routing.service.LoadCalculator;
@@ -28,7 +29,8 @@ public class AutoReplyGate {
             + "AND NOT EXISTS (SELECT 1 FROM flow_run f WHERE f.contact_id = c.contact_id AND f.status = 'ACTIVE') "
             + "AND NOT EXISTS (SELECT 1 FROM bot_session b WHERE b.contact_id = c.contact_id AND b.step <> 'DONE') "
             + "AND NOT EXISTS (SELECT 1 FROM whatsapp_config w WHERE w.phone_number_id = c.phone_number_id AND w.coexistence AND w.answers_first = 'PHONE_APP') "
-            + "AND NOT EXISTS (SELECT 1 FROM messages p WHERE p.conversation_id = c.id AND p.sender_type IN ('agent', 'phone_app') AND p.created_at > ?) ";
+            + "AND NOT EXISTS (SELECT 1 FROM messages p WHERE p.conversation_id = c.id AND p.sender_type IN ('agent', 'phone_app') AND p.created_at > ? "
+            + "AND NOT (p.sender_type = 'phone_app' AND " + CoexistenceEvents.AUTOMATIC + ")) ";
 
     /** A customer's message the agent may answer. overtaken: a newer text came, which has its own job. */
     public record Waiting(UUID messageId, String metaMessageId, UUID conversationId, UUID contactId, UUID dealId, UUID owner, int replies, boolean overtaken) {

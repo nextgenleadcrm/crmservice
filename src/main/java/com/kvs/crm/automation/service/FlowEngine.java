@@ -529,16 +529,28 @@ public class FlowEngine {
         takeOver(conversationId, now, "rep_replied");
     }
 
-    /** The phone app (a coexistence number) answered the customer: the flow stops, reason phone_app (plan 29, §5) */
+    /**
+     * A person answered the customer on the phone app (a coexistence number): the flow stops, reason phone_app (plan 29, §5).
+     * A phone message names no rep, so a lead still without an owner is routed; otherwise nobody would have it.
+     */
     public void takeOverFromPhone(UUID conversationId, Instant now) {
-        takeOver(conversationId, now, "phone_app");
+        for (Run run : takeOver(conversationId, now, "phone_app")) {
+            Boolean queued = jdbc.queryForObject(
+                    "SELECT EXISTS (SELECT 1 FROM lead_routing WHERE deal_id = ? AND queued_at IS NOT NULL)", Boolean.class, run.dealId());
+            if (!Boolean.TRUE.equals(queued)) {
+                routeLead(run.dealId(), now);
+            }
+        }
     }
 
-    private void takeOver(UUID conversationId, Instant now, String reason) {
-        for (Run run : activeRuns("deal_id IN (SELECT id FROM deals WHERE conversation_id = ?)", conversationId)) {
+    /** The runs it ended */
+    private List<Run> takeOver(UUID conversationId, Instant now, String reason) {
+        List<Run> runs = activeRuns("deal_id IN (SELECT id FROM deals WHERE conversation_id = ?)", conversationId);
+        for (Run run : runs) {
             event(run, "TAKEN_OVER", run.currentKey(), Map.of());
             end(run, "TAKEN_OVER", reason, now);
         }
+        return runs;
     }
 
     /**
