@@ -232,6 +232,8 @@ public class WhatsAppNumberService {
                             + "last_error = EXCLUDED.last_error, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at",
                     pnid, newLabel, makeDefault, waba, encrypted, info.displayPhone(), info.verifiedName(), ts(registered),
                     ts(subscribed), ts(now), saved == null, errorJson(saved), caller.id(), ts(now));
+            // A first connection gets the password-recovery draft (a reconnect keeps what the tenant has)
+            PasswordRecoveryTemplate.seedDraft(jdbc, json, tenant, waba, caller.id(), now);
             audit(caller, "saved", fields, saved == null ? "ok" : "saved_with_meta_error");
         });
         return view(find(pnid).orElseThrow());

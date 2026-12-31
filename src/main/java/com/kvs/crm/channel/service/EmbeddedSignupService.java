@@ -362,6 +362,8 @@ public class EmbeddedSignupService {
                     pnid, verifiedName, makeDefault, wabaId, encrypted, displayPhone, verifiedName, ts(registered), ts(subscribed),
                     ts(now), saved == null, toJson(saved), caller.id(), ts(now), businessId, ts(tokenExpires), coexistence,
                     coexistence ? ts(now) : null);
+            // The password-recovery draft, kept for a tenant that already has one (ON CONFLICT DO NOTHING)
+            PasswordRecoveryTemplate.seedDraft(jdbc, json, tenant, wabaId, caller.id(), now);
             if (coexistence) {
                 // A new connection may ask for its one-time syncs again (plan 29, §2): the rows of an earlier connection go
                 jdbc.update("DELETE FROM phone_sync WHERE phone_number_id = ?", pnid);
