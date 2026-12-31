@@ -5,6 +5,8 @@ import com.kvs.core.tenancy.TenantContext;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.Statement;
 import java.sql.Timestamp;
@@ -34,6 +36,18 @@ public class CoexistenceEvents {
     /** The fields this class applies. */
     public static final Set<String> FIELDS = Set.of(HISTORY, STATE_SYNC, ECHOES);
 
+    /**
+     * The WhatsApp Business app sends its greeting and away messages by itself, and Meta's echo does not say which ones those are.
+     * A phone message this close to one of the customer's, either side, is taken as automatic: nobody types that fast. Either side,
+     * because a customer's message is stamped when it is processed here and an echo when the phone sent it.
+     */
+    static final int AUTOMATIC_SECONDS = 5;
+
+    /** SQL: the phone message {@code p} (table messages) is an automatic one */
+    public static final String AUTOMATIC = "EXISTS (SELECT 1 FROM messages ac WHERE ac.conversation_id = p.conversation_id "
+            + "AND ac.sender_type = 'customer' AND ac.created_at BETWEEN p.created_at - interval '" + AUTOMATIC_SECONDS + " seconds' "
+            + "AND p.created_at + interval '" + AUTOMATIC_SECONDS + " seconds')";
+
     /** Meta's error when the business declines the history sync (plan 29, §4) */
     static final int DECLINED = 2593109;
 
@@ -45,10 +59,12 @@ public class CoexistenceEvents {
     private final com.kvs.crm.inbox.service.ConversationAgent agent;
     private final com.kvs.crm.routing.service.RoutingEngine routing;
     private final com.kvs.crm.automation.service.FlowEngine flows;
+    private final TransactionTemplate transaction;
 
     public CoexistenceEvents(JdbcTemplate jdbc, Clock clock, com.kvs.crm.sales.service.LeadService leads,
                              com.kvs.crm.routing.service.RoutingEngine routing, com.kvs.crm.automation.service.FlowEngine flows,
-                             com.kvs.crm.inbox.service.ConversationAgent agent) {
+                             com.kvs.crm.inbox.service.ConversationAgent agent, PlatformTransactionManager transactions) {
+        this.transaction = new TransactionTemplate(transactions);
         this.jdbc = jdbc;
         this.clock = clock;
         this.leads = leads;
@@ -185,23 +201,45 @@ public class CoexistenceEvents {
 
     /**
      * Stores one message the phone sent. A message the system sent through the API is already stored under the same id, so it is
-     * skipped here. Only a new row counts as a phone reply. The customer's last inbound time is never changed.
+     * skipped here. Only a new row can count as a phone reply. The customer's last inbound time is never changed.
+     * The customer's lock makes this wait for a message of theirs that is being processed. Storing and what follows from a reply
+     * are two transactions, so a failure in the second does not lose the message.
      */
     private boolean storeEcho(String pnid, String mid, String to, JsonNode m) {
+        Instant sentAt = epoch(m.path("timestamp"));
+        Stored stored = transaction.execute(status -> {
+            SenderLock.take(jdbc, to);
+            return insertEcho(pnid, mid, to, m, sentAt);
+        });
+        if (stored.message() != null) {
+            transaction.executeWithoutResult(status -> {
+                SenderLock.take(jdbc, to);
+                applyReply(stored, sentAt);
+            });
+        }
+        return stored.added();
+    }
+
+    /** added: a new row. message and conversation: only when it went into a conversation, where it may count as a reply. */
+    private record Stored(boolean added, UUID message, UUID conversation) {
+    }
+
+    private Stored insertEcho(String pnid, String mid, String to, JsonNode m, Instant sentAt) {
+        Stored nothing = new Stored(false, null, null);
         if (Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM messages WHERE message_id = ?)", Boolean.class, mid))) {
-            return false;
+            return nothing;
         }
         UUID contact = ensureContact(to, null, null);
-        Instant sentAt = epoch(m.path("timestamp"));
         String type = contentType(m.path("type").asText("text"));
         String body = "text".equals(type) ? m.path("text").path("body").asText(null) : null;
         List<UUID> conversation = jdbc.queryForList(
                 "SELECT id FROM conversations WHERE contact_id = ? ORDER BY last_message_at DESC NULLS LAST LIMIT 1", UUID.class, contact);
         if (conversation.isEmpty()) {
             // No conversation yet: the message is kept as history, so no conversation or lead is opened for it
-            return jdbc.update("INSERT INTO wa_history_message (contact_id, phone_number_id, message_id, direction, sent_at, content_type, content_text) "
+            boolean kept = jdbc.update("INSERT INTO wa_history_message (contact_id, phone_number_id, message_id, direction, sent_at, content_type, content_text) "
                     + "VALUES (?, ?, ?, 'out', ?, ?, ?) ON CONFLICT (message_id) DO NOTHING",
                     contact, pnid, mid, Timestamp.from(sentAt), type, body) > 0;
+            return new Stored(kept, null, null);
         }
         String tenant = TenantContext.current().orElseThrow(() -> new IllegalStateException("No tenant in context"));
         List<UUID> inserted = jdbc.queryForList(
@@ -209,19 +247,30 @@ public class CoexistenceEvents {
                         + "VALUES (?, ?, ?, 'phone_app', ?, ?, ?, 'sent', ?) ON CONFLICT (message_id) DO NOTHING RETURNING id",
                 UUID.class, tenant, conversation.get(0), pnid, type, body, mid, Timestamp.from(sentAt));
         if (inserted.isEmpty()) {
-            return false;
+            return nothing;
         }
         String summary = body != null ? body : "[" + type + "]";
         Timestamp at = Timestamp.from(sentAt);
         jdbc.update("UPDATE conversations SET last_reply_at = GREATEST(last_reply_at, ?), last_message_at = GREATEST(last_message_at, ?), "
                 + "last_message_text = CASE WHEN last_message_at IS NULL OR last_message_at <= ? THEN ? ELSE last_message_text END, "
                 + "updated_at = now() WHERE id = ?", at, at, at, summary, conversation.get(0));
-        // A phone reply is a real first reply (plan 29, §5): it stops the SLA clock like a rep's reply, and a flow the phone
-        // has taken over ends, so the customer is not asked the flow's next question after a person answered
-        leads.recordFirstResponse(conversation.get(0), sentAt).ifPresent(routing::stopSla);
-        flows.takeOverFromPhone(conversation.get(0), sentAt);
-        agent.startOver(conversation.get(0));
-        return true;
+        return new Stored(true, inserted.get(0), conversation.get(0));
+    }
+
+    /**
+     * A reply a person typed on the phone is a real first reply (plan 29, §5): it stops the SLA clock like a rep's reply, and a
+     * flow the phone has taken over ends, so the customer is not asked the flow's next question after a person answered.
+     * An automatic message is nobody's reply: the flow goes on and the clock runs.
+     */
+    private void applyReply(Stored stored, Instant sentAt) {
+        Boolean automatic = jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM messages p WHERE p.id = ? AND " + AUTOMATIC + ")", Boolean.class, stored.message());
+        if (Boolean.TRUE.equals(automatic)) {
+            return;
+        }
+        leads.recordFirstResponse(stored.conversation(), sentAt).ifPresent(routing::stopSla);
+        flows.takeOverFromPhone(stored.conversation(), clock.instant());
+        agent.startOver(stored.conversation());
     }
 
     // ---- helpers ------------------------------------------------------------------------------------------------------------
