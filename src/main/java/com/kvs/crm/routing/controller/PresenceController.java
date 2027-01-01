@@ -32,6 +32,9 @@ public class PresenceController {
     public record AvailableRequest(Boolean on) {
     }
 
+    public record TakesLeadsRequest(Boolean on) {
+    }
+
     private final PresenceService presence;
     private final RepAvailability availability;
     private final UserDirectory users;
@@ -44,6 +47,20 @@ public class PresenceController {
         this.users = users;
         this.currentUser = currentUser;
         this.clock = clock;
+    }
+
+    /**
+     * An admin's "I also take leads" (docs/plans/43-single-admin.md, §6): the admin is in the pool beside the reps. Only an admin,
+     * and only for themselves. Answers with the caller's own routing fields, as GET /routing/me does.
+     */
+    @PutMapping("/takes-leads")
+    public Map<String, Object> setTakesLeads(@RequestBody TakesLeadsRequest body, Principal principal) {
+        UserRef caller = currentUser.require(principal);
+        if (body.on() == null) {
+            throw ApiException.badRequest("bad_request", "on must be true or false");
+        }
+        presence.setLeadSwitch(caller, body.on(), clock.instant());
+        return presence.me(caller.id(), clock.instant());
     }
 
     /** The mobile app's "Keep getting leads when the app is closed" (docs/plans/32-mobile-app.md, §5.2) */

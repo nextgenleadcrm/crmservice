@@ -1,5 +1,6 @@
 package com.kvs.crm.routing.service;
 
+import com.kvs.crm.auth.service.UserDirectory.UserRef;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -19,11 +20,24 @@ public class PresenceService {
     private final JdbcTemplate jdbc;
     private final QueueDrain drain;
     private final RepAvailability availability;
+    private final LeadTakers takers;
 
-    public PresenceService(JdbcTemplate jdbc, QueueDrain drain, RepAvailability availability) {
+    public PresenceService(JdbcTemplate jdbc, QueueDrain drain, RepAvailability availability, LeadTakers takers) {
         this.jdbc = jdbc;
         this.drain = drain;
         this.availability = availability;
+        this.takers = takers;
+    }
+
+    /**
+     * An admin turns "I also take leads" on or off (docs/plans/43-single-admin.md, §6). Turning it on gives the queued leads out
+     * at once, as a rep going online does.
+     */
+    public void setLeadSwitch(UserRef caller, boolean on, Instant now) {
+        takers.setSwitch(caller, on);
+        if (on) {
+            drain.drain(now);
+        }
     }
 
     /**
@@ -67,8 +81,15 @@ public class PresenceService {
         jdbc.update("UPDATE rep_profile SET last_seen_at = ? WHERE user_id = ?", Timestamp.from(now), userId);
     }
 
-    /** The rep's own status, shift, load and capacity. A user with no rep profile gets empty fields. */
+    /**
+     * The rep's own status, shift, load and capacity. A user with no rep profile gets empty fields. An admin gets the status only
+     * while "I also take leads" is on. takesLeads, solo and limited say what the app shows (docs/plans/43-single-admin.md §7.3).
+     */
     public java.util.Map<String, Object> me(UUID userId, Instant now) {
+        boolean admin = "ADMIN".equals(takers.roleOf(userId));
+        boolean switchOn = takers.switchedOn().contains(userId);
+        boolean takes = admin && takers.takesLeads(userId);
+        boolean solo = takers.soloAdmin().filter(userId::equals).isPresent();
         java.util.List<java.util.Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT p.status, p.max_active_leads, p.max_new_per_hour, p.weight, p.available_until, "
                         + "(SELECT count(*) FROM deals d WHERE d.assigned_to = p.user_id AND d.status = 'open') AS active_leads, "
@@ -76,10 +97,15 @@ public class PresenceService {
                         + "FROM rep_profile p WHERE p.user_id = ?",
                 Timestamp.from(now.minus(Duration.ofHours(1))), userId);
         java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
-        if (rows.isEmpty()) {
+        out.put("takesLeads", takes);
+        out.put("switchOn", switchOn);
+        out.put("solo", solo);
+        out.put("limited", !takes);
+        if (rows.isEmpty() || (admin && !switchOn)) {
             out.put("status", null);
             out.put("availableUntil", null);
-            out.put("shiftEndsAt", null);
+            Instant shiftEnd = takes ? availability.shiftEnd(userId, now) : null;
+            out.put("shiftEndsAt", shiftEnd == null ? null : shiftEnd.toString());
             return out;
         }
         java.util.Map<String, Object> r = rows.get(0);

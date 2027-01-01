@@ -32,13 +32,15 @@ import java.util.UUID;
 public class UserAdminController {
 
     public record AddUserRequest(String name, String email, String phone, String role, Integer maxActiveLeads,
-                                 Integer maxNewPerHour, String weight, List<UUID> branchIds, List<String> numbers) {
+                                 Integer maxNewPerHour, String weight, List<UUID> branchIds, List<String> numbers,
+                                 Boolean keepTakingLeads) {
     }
 
     public record PasswordChangeRequest(String currentPassword, String newPassword) {
     }
 
-    public record ActiveRequest(boolean active) {
+    /** moveLeadsToMe: an admin who takes leads gets the open leads of a rep being deactivated (docs/plans/43, §6) */
+    public record ActiveRequest(boolean active, Boolean moveLeadsToMe) {
     }
 
     private final UserAdminService users;
@@ -61,7 +63,7 @@ public class UserAdminController {
         NewUser added = users.addUser(caller, body.name(), body.email(), body.phone(), body.role(),
                 body.maxActiveLeads() == null ? 30 : body.maxActiveLeads(),
                 body.maxNewPerHour() == null ? 8 : body.maxNewPerHour(),
-                body.weight(), body.branchIds(), body.numbers());
+                body.weight(), body.branchIds(), body.numbers(), body.keepTakingLeads());
         // The tenant's own sign-in address goes with the one-time password, so it can be given to the new person (plan 25)
         Map<String, Object> answer = new LinkedHashMap<>();
         answer.put("userId", added.userId());
@@ -90,7 +92,7 @@ public class UserAdminController {
     @PutMapping("/api/v1/users/{userId}/active")
     public ResponseEntity<Void> setActive(@PathVariable UUID userId, @RequestBody ActiveRequest body, Principal principal) {
         UserRef caller = currentUser.require(principal);
-        users.setActive(caller, userId, body.active());
+        users.setActive(caller, userId, body.active(), Boolean.TRUE.equals(body.moveLeadsToMe()));
         return ResponseEntity.noContent().build();
     }
 

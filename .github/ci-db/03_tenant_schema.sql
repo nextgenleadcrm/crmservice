@@ -41,7 +41,8 @@ CREATE TABLE rep_profile (
     status_changed_at   timestamptz  NOT NULL DEFAULT now(),
     last_seen_at        timestamptz,
     last_assigned_at    timestamptz,
-    available_until     timestamptz                                     -- set in the mobile app: stays ONLINE with the app closed until then (plan 32, 5.2)
+    available_until     timestamptz,                                    -- set in the mobile app: stays ONLINE with the app closed until then (plan 32, 5.2)
+    admin_takes_leads   boolean      NOT NULL DEFAULT false             -- an admin's "I also take leads" (plan 43); read only for users with role ADMIN
 );
 
 CREATE TABLE rep_shift (

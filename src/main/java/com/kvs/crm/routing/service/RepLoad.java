@@ -5,9 +5,20 @@ import java.time.Instant;
 import java.util.Set;
 import java.util.UUID;
 
-/** One online rep as the routing engine sees them right now. Skills are "TYPE:code", such as "LANGUAGE:hi". */
+/**
+ * One online rep as the routing engine sees them right now. Skills are "TYPE:code", such as "LANGUAGE:hi".
+ *
+ * <p>{@code limited} is false for an admin who takes leads (docs/plans/43-single-admin.md, §7.3): the open-lead limit and the
+ * hourly cap do not apply to them, but their load still decides who is next.
+ */
 public record RepLoad(UUID userId, int maxActiveLeads, BigDecimal weight, int activeLeads, int newLastHour,
-                      int maxNewPerHour, Instant lastAssignedAt, Set<String> skills, boolean inShift) {
+                      int maxNewPerHour, Instant lastAssignedAt, Set<String> skills, boolean inShift, boolean limited) {
+
+    /** A rep: the limits apply */
+    public RepLoad(UUID userId, int maxActiveLeads, BigDecimal weight, int activeLeads, int newLastHour,
+                   int maxNewPerHour, Instant lastAssignedAt, Set<String> skills, boolean inShift) {
+        this(userId, maxActiveLeads, weight, activeLeads, newLastHour, maxNewPerHour, lastAssignedAt, skills, inShift, true);
+    }
 
     /** max_active_leads x weight: a trainee at weight 0.5 with max 30 has capacity 15 */
     public double capacity() {
@@ -20,11 +31,11 @@ public record RepLoad(UUID userId, int maxActiveLeads, BigDecimal weight, int ac
     }
 
     public boolean underCapacity() {
-        return activeLeads < capacity();
+        return !limited || activeLeads < capacity();
     }
 
     public boolean underHourlyCap() {
-        return newLastHour < maxNewPerHour;
+        return !limited || newLastHour < maxNewPerHour;
     }
 
     /** A null requirement means the lead does not need that skill */

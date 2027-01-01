@@ -60,13 +60,18 @@ public class NumberTeam {
 
     private final JdbcTemplate jdbc;
     private final LeadAccess access;
+    private final LeadTakers takers;
 
-    public NumberTeam(JdbcTemplate jdbc, LeadAccess access) {
+    public NumberTeam(JdbcTemplate jdbc, LeadAccess access, LeadTakers takers) {
         this.jdbc = jdbc;
         this.access = access;
+        this.takers = takers;
     }
 
-    /** The reps a lead that came in on this number may go to */
+    /**
+     * The reps a lead that came in on this number may go to. When reps are chosen for the number, the admins who take leads are
+     * in the team too: they answer every number (docs/plans/43-single-admin.md, §5).
+     */
     public Team of(String entryNumber) {
         if (entryNumber == null || entryNumber.isBlank()) {
             return EVERY_REP;
@@ -78,7 +83,11 @@ public class NumberTeam {
                         UUID.class, tenant(), entryNumber)
                 : jdbc.queryForList("SELECT rn.user_id FROM rep_number rn " + ACTIVE_REP + "WHERE rn.phone_number_id = ?",
                         UUID.class, tenant(), entryNumber));
-        return chosen.isEmpty() ? EVERY_REP : new Team(chosen);
+        if (chosen.isEmpty()) {
+            return EVERY_REP;
+        }
+        chosen.addAll(takers.switchedOn());
+        return new Team(chosen);
     }
 
     /** The reps a lead may go to */

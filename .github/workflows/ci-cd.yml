@@ -102,6 +102,11 @@ jobs:
           sed $BETA_SED -e 's/__TENANT_NAME__/Beta Clinic/g' .github/ci-db/02_common_data.sql | psql -h localhost -U postgres -d wacrm_test -v ON_ERROR_STOP=1
           sed $BETA_SED -e 's/__TENANT_NAME__/Beta Clinic/g' .github/ci-db/03_tenant_schema.sql | psql -h localhost -U postgres -d wacrm_test -v ON_ERROR_STOP=1
           sed $BETA_SED -e 's/__TENANT_NAME__/Beta Clinic/g' .github/ci-db/04b_tenant_data_dev_beta.sql | psql -h localhost -U postgres -d wacrm_test -v ON_ERROR_STOP=1
+          # The third dev tenant, Shobha Developer (single admin, 0 reps): required by SoloAdminIT and AdminTakesLeadsIT
+          SHOBHA_SED="-e s/__TENANT_SCHEMA__/shobhadata/g -e s/__TENANT_ID__/b55099ad-6276-40cb-9afb-d6fe7d0f67a6/g"
+          sed $SHOBHA_SED -e 's/__TENANT_NAME__/Shobha Developer/g' .github/ci-db/02_common_data.sql | psql -h localhost -U postgres -d wacrm_test -v ON_ERROR_STOP=1
+          sed $SHOBHA_SED -e 's/__TENANT_NAME__/Shobha Developer/g' .github/ci-db/03_tenant_schema.sql | psql -h localhost -U postgres -d wacrm_test -v ON_ERROR_STOP=1
+          psql -h localhost -U postgres -d wacrm_test -v ON_ERROR_STOP=1 -c "INSERT INTO common.users (id, tenant_id, name, email, phone_e164, password_hash, role, active) VALUES ('b181c534-30ba-41f1-9279-d34088db7398', 'b55099ad-6276-40cb-9afb-d6fe7d0f67a6', 'Rajesh', 'rajesh@shobha.example.test', '+919876543210', '\$2a\$10\$dummyhashnotusedforlogin0000000000000000000000000000000', 'ADMIN', true) ON CONFLICT (id) DO NOTHING;"
           psql -h localhost -U postgres -d wacrm_test -v ON_ERROR_STOP=1 -c "ALTER DATABASE wacrm_test SET search_path TO common;"
           # TenantRegistryIT and TwoTenantIsolationIT build a second tenant schema from ../database/master/03_tenant_schema.sql,
           # a path that exists on a developer machine (the crm repo is the parent folder) but not in this checkout

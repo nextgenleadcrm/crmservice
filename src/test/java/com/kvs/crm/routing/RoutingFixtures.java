@@ -28,30 +28,35 @@ public final class RoutingFixtures {
 
     /** Removes the leads, conversations and history of earlier tests, and puts every rep back online at default caps */
     public static void cleanLeads(JdbcTemplate jdbc) {
-        jdbc.execute("DELETE FROM " + SCHEMA + ".alert");
-        jdbc.execute("DELETE FROM " + SCHEMA + ".call_log");
-        jdbc.execute("DELETE FROM " + SCHEMA + ".whatsapp_call");
-        jdbc.execute("DELETE FROM " + SCHEMA + ".task");
-        jdbc.execute("DELETE FROM " + SCHEMA + ".bot_session");
-        jdbc.execute("DELETE FROM " + SCHEMA + ".flow_run_event");
-        jdbc.execute("DELETE FROM " + SCHEMA + ".flow_run");
-        jdbc.execute("DELETE FROM " + SCHEMA + ".appointment_event");
-        jdbc.execute("DELETE FROM " + SCHEMA + ".appointment");
-        jdbc.execute("DELETE FROM " + SCHEMA + ".broadcast_status_wait");
-        jdbc.execute("DELETE FROM " + SCHEMA + ".broadcast_recipient");
-        jdbc.execute("DELETE FROM " + SCHEMA + ".broadcast_upload");
-        jdbc.execute("DELETE FROM " + SCHEMA + ".broadcast");
-        jdbc.execute("DELETE FROM " + SCHEMA + ".messages");
-        jdbc.execute("DELETE FROM " + SCHEMA + ".assignment");
-        jdbc.execute("DELETE FROM " + SCHEMA + ".lead_routing");
-        jdbc.execute("DELETE FROM " + SCHEMA + ".deals");
-        jdbc.execute("DELETE FROM " + SCHEMA + ".conversations");
-        jdbc.execute("DELETE FROM " + SCHEMA + ".contacts");
-        jdbc.execute("DELETE FROM " + SCHEMA + ".rep_number"); // every number open to every rep
+        cleanTenantLeads(jdbc, SCHEMA);
         jdbc.execute("UPDATE " + SCHEMA + ".rep_profile SET status = 'OFFLINE', last_assigned_at = NULL, available_until = NULL");
         jdbc.update("UPDATE " + SCHEMA + ".rep_profile SET status = 'ONLINE', last_assigned_at = NULL, "
                 + "max_active_leads = 30, max_new_per_hour = 8, weight = 1.00 "
                 + "WHERE user_id IN (?, ?, ?, ?)", RAVI, MEENA, KIRAN, DIVYA);
+    }
+
+    /** The lead-history deletes of one tenant schema (no rep reset): the same list for every tenant a test uses */
+    public static void cleanTenantLeads(JdbcTemplate jdbc, String schema) {
+        jdbc.execute("DELETE FROM " + schema + ".alert");
+        jdbc.execute("DELETE FROM " + schema + ".call_log");
+        jdbc.execute("DELETE FROM " + schema + ".whatsapp_call");
+        jdbc.execute("DELETE FROM " + schema + ".task");
+        jdbc.execute("DELETE FROM " + schema + ".bot_session");
+        jdbc.execute("DELETE FROM " + schema + ".flow_run_event");
+        jdbc.execute("DELETE FROM " + schema + ".flow_run");
+        jdbc.execute("DELETE FROM " + schema + ".appointment_event");
+        jdbc.execute("DELETE FROM " + schema + ".appointment");
+        jdbc.execute("DELETE FROM " + schema + ".broadcast_status_wait");
+        jdbc.execute("DELETE FROM " + schema + ".broadcast_recipient");
+        jdbc.execute("DELETE FROM " + schema + ".broadcast_upload");
+        jdbc.execute("DELETE FROM " + schema + ".broadcast");
+        jdbc.execute("DELETE FROM " + schema + ".messages");
+        jdbc.execute("DELETE FROM " + schema + ".assignment");
+        jdbc.execute("DELETE FROM " + schema + ".lead_routing");
+        jdbc.execute("DELETE FROM " + schema + ".deals");
+        jdbc.execute("DELETE FROM " + schema + ".conversations");
+        jdbc.execute("DELETE FROM " + schema + ".contacts");
+        jdbc.execute("DELETE FROM " + schema + ".rep_number"); // every number open to every rep
     }
 
     /** A WhatsApp business number of the test tenant (numbers belong to the tenant): the channel row that finds the tenant, and its config. */

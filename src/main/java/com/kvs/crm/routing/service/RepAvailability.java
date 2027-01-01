@@ -33,17 +33,28 @@ public class RepAvailability {
     private final PushProperties push;
     private final QueueDrain drain;
     private final ApplicationEventPublisher events;
+    private final LeadTakers takers;
+    private final BusinessHours hours;
 
-    public RepAvailability(JdbcTemplate jdbc, MobileSessions sessions, PushProperties push, QueueDrain drain, ApplicationEventPublisher events) {
+    public RepAvailability(JdbcTemplate jdbc, MobileSessions sessions, PushProperties push, QueueDrain drain, ApplicationEventPublisher events,
+                           LeadTakers takers, BusinessHours hours) {
         this.jdbc = jdbc;
         this.sessions = sessions;
         this.push = push;
         this.drain = drain;
         this.events = events;
+        this.takers = takers;
+        this.hours = hours;
     }
 
-    /** The end of the rep's shift today (IST), or null when there is none or it is over. With two shifts in a day, the later end. */
+    /**
+     * The end of the rep's shift today (IST), or null when there is none or it is over. With two shifts in a day, the later end.
+     * An admin who takes leads works the business hours, so their end is the close of today.
+     */
     public Instant shiftEnd(UUID userId, Instant now) {
+        if (takers.takesLeads(userId)) {
+            return hours.closeToday(now);
+        }
         LocalDateTime local = now.atZone(BusinessHours.ZONE).toLocalDateTime();
         LocalDate today = local.toLocalDate();
         LocalTime end = jdbc.queryForObject("SELECT max(end_time) FROM rep_shift WHERE user_id = ? AND day_of_week = ? AND end_time > ?",
@@ -53,7 +64,13 @@ public class RepAvailability {
 
     /** Turns it on until the end of today's shift, and the rep ONLINE. The phone must have a push token: an alert is all it gets. */
     public Instant turnOn(UserRef caller, UUID mobileSession, Instant now) {
-        List<String> status = "REP".equals(caller.role())
+        boolean adminTakes = "ADMIN".equals(caller.role()) && takers.takesLeads(caller.id());
+        if (adminTakes) {
+            // A solo admin may have no rep_profile row yet: the row is what the status and the availability are kept in
+            jdbc.update("INSERT INTO rep_profile (user_id, tenant_id, status) VALUES (?, ?, 'OFFLINE') ON CONFLICT (user_id) DO NOTHING",
+                    caller.id(), TenantContext.current().orElseThrow(() -> new IllegalStateException("No tenant in context")));
+        }
+        List<String> status = "REP".equals(caller.role()) || adminTakes
                 ? jdbc.queryForList("SELECT status FROM rep_profile WHERE user_id = ?", String.class, caller.id()) : List.of();
         if (status.isEmpty()) {
             throw ApiException.conflict("no_rep_profile", "Only a rep gets leads");

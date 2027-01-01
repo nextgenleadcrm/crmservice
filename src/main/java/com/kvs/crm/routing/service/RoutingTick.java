@@ -13,6 +13,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -35,14 +36,17 @@ public class RoutingTick {
     private final RoutingEngine routing;
     private final QueueDrain drain;
     private final RepAvailability availability;
+    private final LeadTakers takers;
 
     private final ApplicationEventPublisher events;
 
-    public RoutingTick(JdbcTemplate jdbc, RoutingEngine routing, QueueDrain drain, RepAvailability availability, ApplicationEventPublisher events) {
+    public RoutingTick(JdbcTemplate jdbc, RoutingEngine routing, QueueDrain drain, RepAvailability availability, LeadTakers takers,
+                       ApplicationEventPublisher events) {
         this.jdbc = jdbc;
         this.routing = routing;
         this.drain = drain;
         this.availability = availability;
+        this.takers = takers;
         this.events = events;
     }
 
@@ -70,6 +74,7 @@ public class RoutingTick {
     }
 
     private void reroute(Instant now) {
+        Optional<UUID> solo = takers.soloAdmin();
         List<Breach> breaches = jdbc.query(
                 "SELECT r.deal_id, r.reroute_count, d.assigned_to, r.assigned_at <= r.sla_due_at AS owner_was_late FROM lead_routing r JOIN deals d ON d.id = r.deal_id "
                         + "WHERE r.sla_due_at IS NOT NULL AND r.sla_due_at <= ? AND r.escalated = false "
@@ -78,9 +83,15 @@ public class RoutingTick {
                         rs.getObject("assigned_to", UUID.class), rs.getBoolean("owner_was_late")),
                 Timestamp.from(now));
         // First everyone who loses a lead, then the leads: a rep whose phone is out of reach must not get another one's lead
-        breaches.stream().filter(b -> b.rerouteCount() < MAX_REROUTES && b.ownerWasLate()).map(Breach::owner).distinct()
+        breaches.stream().filter(b -> b.rerouteCount() < MAX_REROUTES && b.ownerWasLate()).map(Breach::owner)
+                .filter(owner -> solo.isEmpty() || !owner.equals(solo.get())).distinct()
                 .forEach(owner -> availability.missedLead(owner, now));
         for (Breach b : breaches) {
+            // The solo admin has nobody to pass the lead to. Their clock ends and the lead is marked late, with no alert (decision 4)
+            if (solo.isPresent() && solo.get().equals(b.owner())) {
+                jdbc.update("UPDATE lead_routing SET escalated = true, sla_due_at = NULL WHERE deal_id = ?", b.dealId());
+                continue;
+            }
             if (b.rerouteCount() >= MAX_REROUTES) {
                 escalate(b.dealId(), now);
                 continue;
