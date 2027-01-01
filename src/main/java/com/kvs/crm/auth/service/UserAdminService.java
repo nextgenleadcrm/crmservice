@@ -3,6 +3,8 @@ package com.kvs.crm.auth.service;
 import com.kvs.core.tenancy.TenantContext;
 import com.kvs.crm.auth.mobile.MobileSessions;
 import com.kvs.crm.auth.service.UserDirectory.UserRef;
+import com.kvs.crm.routing.service.LeadTakers;
+import com.kvs.crm.routing.service.ManualAssignService;
 import com.kvs.crm.routing.service.NumberTeam;
 import com.kvs.crm.web.ApiException;
 import org.springframework.dao.DuplicateKeyException;
@@ -17,7 +19,9 @@ import java.security.SecureRandom;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -46,14 +50,19 @@ public class UserAdminService {
     private final Clock clock;
     private final MobileSessions mobileSessions;
     private final NumberTeam numbers;
+    private final LeadTakers takers;
+    private final ManualAssignService manualAssign;
     private final PasswordEncoder encoder = new BCryptPasswordEncoder();
 
-    public UserAdminService(JdbcTemplate jdbc, LeadAccess access, Clock clock, MobileSessions mobileSessions, NumberTeam numbers) {
+    public UserAdminService(JdbcTemplate jdbc, LeadAccess access, Clock clock, MobileSessions mobileSessions, NumberTeam numbers,
+                            LeadTakers takers, ManualAssignService manualAssign) {
         this.jdbc = jdbc;
         this.access = access;
         this.clock = clock;
         this.mobileSessions = mobileSessions;
         this.numbers = numbers;
+        this.takers = takers;
+        this.manualAssign = manualAssign;
     }
 
     /**
@@ -70,6 +79,17 @@ public class UserAdminService {
     @Transactional
     public NewUser addUser(UserRef caller, String name, String email, String phone, String role, int maxActiveLeads,
                            int maxNewPerHour, String weight, List<UUID> branchIds, List<String> entryNumbers) {
+        return addUser(caller, name, email, phone, role, maxActiveLeads, maxNewPerHour, weight, branchIds, entryNumbers, null);
+    }
+
+    /**
+     * As above. When the account had one person who took every lead (LeadTakers.soloAdmin), a new rep asks that admin's answer:
+     * keepTakingLeads true (also when left out, or when a manager adds the rep) keeps them in the pool beside the rep, false gives
+     * the leads to the rep alone (docs/plans/43-single-admin.md, decision 2). A new admin keeps the first one in the pool too (§5).
+     */
+    @Transactional
+    public NewUser addUser(UserRef caller, String name, String email, String phone, String role, int maxActiveLeads,
+                           int maxNewPerHour, String weight, List<UUID> branchIds, List<String> entryNumbers, Boolean keepTakingLeads) {
         access.requireManager(caller);
         requireText(name, "name_required", "Name is required");
         requireText(email, "email_required", "Email is required");
@@ -81,6 +101,8 @@ public class UserAdminService {
             throw ApiException.forbidden("reps_only_for_managers", "A manager can add reps only");
         }
         String tenant = tenant();
+        // Read before the new user is added: who took every lead until now
+        Optional<UUID> soloBefore = takers.soloAdmin();
         String temp = temporaryPassword();
         UUID id;
         try {
@@ -98,6 +120,16 @@ public class UserAdminService {
                             + "VALUES (?, ?, ?, ?, ?::numeric, 'OFFLINE')",
                     id, tenant, maxActiveLeads, maxNewPerHour, weight == null ? "1.00" : weight);
             numbers.replace(id, entryNumbers);
+        }
+        // A one-person account gets its first rep, or a second admin: the person who had every lead keeps them, unless an admin
+        // says the rep takes them alone (decision 2). A manager's rep always keeps them in.
+        if (soloBefore.isPresent()) {
+            if ("REP".equals(wanted)) {
+                boolean keep = !caller.isAdmin() || keepTakingLeads == null || keepTakingLeads;
+                setAdminSwitch(tenant, soloBefore.get(), keep);
+            } else if ("ADMIN".equals(wanted)) {
+                setAdminSwitch(tenant, soloBefore.get(), true);
+            }
         }
         if (!"ADMIN".equals(wanted)) {
             writeBranches(caller, id, branchIds);
@@ -128,17 +160,47 @@ public class UserAdminService {
      */
     @Transactional
     public void setActive(UserRef caller, UUID userId, boolean active) {
+        setActive(caller, userId, active, false);
+    }
+
+    /**
+     * As above. With moveLeadsToMe, an admin who deactivates a rep with open leads takes those leads: the rep is deactivated first,
+     * so the admin may be the only one who takes leads now (docs/plans/43-single-admin.md, §5). The caller must take leads then.
+     */
+    @Transactional
+    public void setActive(UserRef caller, UUID userId, boolean active, boolean moveLeadsToMe) {
         access.requireManager(caller);
         requireMayManage(caller, userId);
+        List<UUID> open = List.of();
         if (!active) {
-            Integer open = jdbc.queryForObject("SELECT count(*) FROM deals WHERE assigned_to = ? AND status = 'open'", Integer.class, userId);
-            if (open != null && open > 0) {
-                throw ApiException.conflict("has_open_leads", "Move their " + open + " open leads to someone else first");
+            open = jdbc.queryForList("SELECT id FROM deals WHERE assigned_to = ? AND status = 'open'", UUID.class, userId);
+            if (!open.isEmpty() && !moveLeadsToMe) {
+                throw ApiException.conflict("has_open_leads", "Move their " + open.size() + " open leads to someone else first");
             }
         }
         jdbc.update("UPDATE common.users SET active = ?, token_version = token_version + 1 WHERE id = ?", active, userId);
         mobileSessions.endAll(tenant(), userId, null);
         audit(tenant(), caller.id(), userId, active ? "REACTIVATED" : "DEACTIVATED");
+        if (!open.isEmpty()) {
+            if (!caller.isAdmin() || !takers.takesLeads(caller.id())) {
+                throw ApiException.conflict("not_a_lead_taker", "Only an admin who takes leads can take their open leads");
+            }
+            Instant now = clock.instant();
+            for (UUID dealId : open) {
+                manualAssign.reassign(caller, dealId, caller.id(), "Moved when the rep was deactivated", now);
+            }
+        }
+    }
+
+    /** Turns an admin's "I also take leads" on or off, for the admin who had every lead or the new admin's first (see addUser) */
+    private void setAdminSwitch(String tenant, UUID admin, boolean on) {
+        if (on) {
+            // The flag is set in the insert too: ON CONFLICT alone would leave a new row at the column default (false)
+            jdbc.update("INSERT INTO rep_profile (user_id, tenant_id, status, admin_takes_leads) VALUES (?, ?, 'OFFLINE', true) "
+                    + "ON CONFLICT (user_id) DO UPDATE SET admin_takes_leads = true", admin, tenant);
+        } else {
+            jdbc.update("UPDATE rep_profile SET admin_takes_leads = false WHERE user_id = ?", admin);
+        }
     }
 
     /**

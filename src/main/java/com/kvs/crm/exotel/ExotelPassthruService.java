@@ -5,6 +5,7 @@ import com.kvs.crm.channel.service.ContactMessenger;
 import com.kvs.crm.channel.service.TemplateBindings;
 import com.kvs.crm.channel.service.TemplateBindings.Purpose;
 import com.kvs.crm.notification.service.LiveEvent;
+import com.kvs.crm.routing.service.LeadTakers;
 import com.kvs.crm.routing.service.RoutingEngine;
 import com.kvs.crm.sales.service.CallbackTasks;
 import com.kvs.crm.sales.service.LeadService;
@@ -36,11 +37,13 @@ public class ExotelPassthruService {
     private final TemplateBindings bindings;
     private final ApplicationEventPublisher events;
     private final CallbackTasks callbacks;
+    private final LeadTakers takers;
 
     public ExotelPassthruService(JdbcTemplate jdbc, LeadService leads, RoutingEngine routing,
                                  ContactMessenger messenger, TemplateBindings bindings, ApplicationEventPublisher events,
-                                 CallbackTasks callbacks) {
+                                 CallbackTasks callbacks, LeadTakers takers) {
         this.callbacks = callbacks;
+        this.takers = takers;
         this.jdbc = jdbc;
         this.leads = leads;
         this.routing = routing;
@@ -132,16 +135,26 @@ public class ExotelPassthruService {
         }
     }
 
+    /** The rep whose phone answered the call, or an admin who takes leads (docs/plans/43-single-admin.md, §7.7) */
     private UUID repByPhone(String tenant, String number) {
         String digits = ExotelDialService.digits(number);
         if (digits.isEmpty()) {
             return null;
         }
-        return jdbc.queryForList(
+        UUID rep = jdbc.queryForList(
                         "SELECT id FROM common.users WHERE tenant_id = ? AND role = 'REP' "
                                 + "AND regexp_replace(phone_e164, '[^0-9]', '', 'g') = ? LIMIT 1",
                         UUID.class, tenant, digits)
                 .stream().findFirst().orElse(null);
+        if (rep != null) {
+            return rep;
+        }
+        UUID admin = jdbc.queryForList(
+                        "SELECT id FROM common.users WHERE tenant_id = ? AND role = 'ADMIN' AND active "
+                                + "AND regexp_replace(phone_e164, '[^0-9]', '', 'g') = ? LIMIT 1",
+                        UUID.class, tenant, digits)
+                .stream().findFirst().orElse(null);
+        return admin != null && takers.takesLeads(admin) ? admin : null;
     }
 
     private static long parseLong(String s) {

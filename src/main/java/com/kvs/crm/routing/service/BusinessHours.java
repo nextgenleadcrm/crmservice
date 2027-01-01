@@ -67,6 +67,11 @@ public class BusinessHours {
         return week().slaDeadline(now);
     }
 
+    /** The close of today's hours, while they have not yet ended; null on a closed day. An admin's shift (docs/plans/43, §7.8). */
+    public Instant closeToday(Instant now) {
+        return week().closeToday(now);
+    }
+
     /** One open day: local IST times, close after open */
     public record Span(LocalTime open, LocalTime close) {
     }
@@ -119,6 +124,16 @@ public class BusinessHours {
 
         public Instant slaDeadline(Instant now) {
             return (isOpen(now) ? now : nextOpening(now)).plus(FIRST_REPLY_SLA);
+        }
+
+        /** Today's close, if the day is open and the close has not passed yet; else null */
+        public Instant closeToday(Instant now) {
+            ZonedDateTime local = now.atZone(ZONE);
+            Span span = open.get(local.getDayOfWeek());
+            if (span == null || !local.toLocalTime().isBefore(span.close())) {
+                return null;
+            }
+            return local.toLocalDate().atTime(span.close()).atZone(ZONE).toInstant();
         }
 
         /**

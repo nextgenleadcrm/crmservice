@@ -21,23 +21,32 @@ public class TeamBoard {
 
     private final JdbcTemplate jdbc;
     private final NumberTeam numbers;
+    private final LeadTakers takers;
 
-    public TeamBoard(JdbcTemplate jdbc, NumberTeam numbers) {
+    public TeamBoard(JdbcTemplate jdbc, NumberTeam numbers, LeadTakers takers) {
         this.jdbc = jdbc;
         this.numbers = numbers;
+        this.takers = takers;
     }
 
-    /** Everyone a lead can be assigned to: the reps on the board, then the tenant's active managers, who have no capacity */
+    /**
+     * Everyone a lead can be assigned to: the reps on the board, then the tenant's active managers, who have no capacity, and the
+     * admins who take leads (role ADMIN, docs/plans/43-single-admin.md §7.6)
+     */
     public List<Map<String, Object>> assignees(Instant now) {
         List<Map<String, Object>> list = new ArrayList<>(board(now));
         // common.users holds every tenant's users, so the tenant filter is needed here
         for (Map<String, Object> m : jdbc.queryForList(
-                "SELECT u.id, u.name, (SELECT count(*) FROM deals d WHERE d.assigned_to = u.id AND d.status = 'open') AS active_leads "
-                        + "FROM common.users u WHERE u.role = 'MANAGER' AND u.active AND u.tenant_id = ? ORDER BY u.name", tenant())) {
+                "SELECT u.id, u.name, u.role, (SELECT count(*) FROM deals d WHERE d.assigned_to = u.id AND d.status = 'open') AS active_leads "
+                        + "FROM common.users u WHERE u.role IN ('MANAGER', 'ADMIN') AND u.active AND u.tenant_id = ? ORDER BY u.name", tenant())) {
+            UUID id = (UUID) m.get("id");
+            if ("ADMIN".equals(m.get("role")) && !takers.takesLeads(id)) {
+                continue;
+            }
             Map<String, Object> row = new java.util.LinkedHashMap<>();
             row.put("userId", m.get("id"));
             row.put("name", m.get("name"));
-            row.put("role", "MANAGER");
+            row.put("role", m.get("role"));
             row.put("status", null);
             row.put("inShift", false);
             row.put("activeLeads", ((Number) m.get("active_leads")).longValue());
@@ -66,6 +75,7 @@ public class TeamBoard {
             row.put("name", m.get("name"));
             row.put("activeLeads", ((Number) m.get("active_leads")).longValue());
             row.put("branches", branchesByUser.getOrDefault((UUID) m.get("id"), List.of()));
+            row.put("takesLeads", "ADMIN".equals(m.get("role")) && takers.takesLeads((UUID) m.get("id")));
             if (withContact) {
                 row.put("email", m.get("email"));
                 row.put("phone", m.get("phone_e164"));

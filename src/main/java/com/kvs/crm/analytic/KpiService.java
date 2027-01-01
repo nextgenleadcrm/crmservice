@@ -2,6 +2,7 @@ package com.kvs.crm.analytic;
 
 import com.kvs.crm.auth.service.LeadAccess;
 import com.kvs.crm.auth.service.UserDirectory.UserRef;
+import com.kvs.crm.routing.service.LeadTakers;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -21,10 +22,12 @@ public class KpiService {
 
     private final JdbcTemplate jdbc;
     private final LeadAccess access;
+    private final LeadTakers takers;
 
-    public KpiService(JdbcTemplate jdbc, LeadAccess access) {
+    public KpiService(JdbcTemplate jdbc, LeadAccess access, LeadTakers takers) {
         this.jdbc = jdbc;
         this.access = access;
+        this.takers = takers;
     }
 
     public Map<String, Object> kpis(UserRef caller, Instant from, Instant to) {
@@ -57,12 +60,16 @@ public class KpiService {
         out.put("repliedFromPhoneApp", jdbc.queryForObject(
                 "SELECT count(*) FROM messages WHERE sender_type = 'phone_app' AND created_at BETWEEN ? AND ?", Long.class, start, end));
 
+        // The reps, and the admins who take leads: an admin is listed with the switch on, or as the solo admin (docs/plans/43, §7.9)
         out.put("load", jdbc.queryForList(
-                "SELECT u.name, COUNT(d.id) AS active, (rp.max_active_leads * rp.weight)::int AS capacity "
-                        + "FROM rep_profile rp JOIN common.users u ON u.id = rp.user_id "
+                "SELECT u.name, COUNT(d.id) AS active, (COALESCE(rp.max_active_leads, 30) * COALESCE(rp.weight, 1.00))::int AS capacity "
+                        + "FROM common.users u LEFT JOIN rep_profile rp ON rp.user_id = u.id "
                         + "LEFT JOIN deals d ON d.assigned_to = u.id AND d.status = 'open' "
                         + "AND d.pipeline_id = (SELECT id FROM pipelines WHERE code = 'LEADS') "
-                        + "WHERE u.role = 'REP' AND u.active GROUP BY u.name, rp.max_active_leads, rp.weight ORDER BY u.name"));
+                        + "WHERE u.active AND ((u.role = 'REP' AND rp.user_id IS NOT NULL) "
+                        + "OR (u.role = 'ADMIN' AND (COALESCE(rp.admin_takes_leads, false) OR u.id = CAST(? AS uuid)))) "
+                        + "GROUP BY u.name, rp.max_active_leads, rp.weight ORDER BY u.name",
+                takers.soloAdmin().orElse(null)));
 
         out.put("missedCalls", jdbc.queryForMap(
                 "WITH missed AS (SELECT c.id, EXISTS (SELECT 1 FROM task t WHERE t.deal_id = c.deal_id AND t.type = 'CALLBACK' "

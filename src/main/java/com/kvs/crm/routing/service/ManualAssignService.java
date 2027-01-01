@@ -28,10 +28,12 @@ public class ManualAssignService {
     private final JdbcTemplate jdbc;
     private final RoutingEngine routing;
     private final ApplicationEventPublisher events;
+    private final LeadTakers takers;
 
-    public ManualAssignService(JdbcTemplate jdbc, RoutingEngine routing, ApplicationEventPublisher events) {
+    public ManualAssignService(JdbcTemplate jdbc, RoutingEngine routing, LeadTakers takers, ApplicationEventPublisher events) {
         this.jdbc = jdbc;
         this.routing = routing;
+        this.takers = takers;
         this.events = events;
     }
 
@@ -57,7 +59,8 @@ public class ManualAssignService {
         Boolean isAssignable = jdbc.queryForObject(
                 "SELECT EXISTS (SELECT 1 FROM common.users WHERE id = ? AND tenant_id = ? AND role IN ('REP', 'MANAGER') AND active)",
                 Boolean.class, toUser, tenant);
-        if (!Boolean.TRUE.equals(isAssignable)) {
+        // An admin is given leads only while they take them (docs/plans/43-single-admin.md, §7.6)
+        if (!Boolean.TRUE.equals(isAssignable) && !takers.takesLeads(toUser)) {
             throw ApiException.badRequest("not_a_rep", "The target is not an active rep or manager");
         }
 
