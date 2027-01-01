@@ -169,7 +169,11 @@ public class AuthService {
         if (account == null) {
             throw ApiException.notFound();
         }
-        return profile(account);
+        Map<String, Object> user = profile(account);
+        // The signed-in user's own mobile number, for the Me page (view only). Sign-in responses leave it out.
+        String phone = jdbc.queryForObject("SELECT phone_e164 FROM common.users WHERE id = ?", String.class, account.id());
+        user.put("phone", phone == null ? "" : phone);
+        return user;
     }
 
     /** Saves the caller's own theme. Allowed while a temporary password must still be changed. */
