@@ -60,7 +60,7 @@ public class WhatsAppNumberService {
                              Boolean lastCheckOk, MetaError lastError, Instant updatedAt, String updatedBy,
                              String label, boolean isDefault, String metaApp, String tokenSource, Instant tokenExpiresAt,
                              Instant disconnectedAt, String disconnectReason, String businessId,
-                             boolean coexistence, String answersFirst) {
+                             boolean coexistence, String answersFirst, boolean tokenUnreadable) {
     }
 
     /** One number as a manager sees it: no ids and no tokens. */
@@ -232,6 +232,8 @@ public class WhatsAppNumberService {
                             + "last_error = EXCLUDED.last_error, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at",
                     pnid, newLabel, makeDefault, waba, encrypted, info.displayPhone(), info.verifiedName(), ts(registered),
                     ts(subscribed), ts(now), saved == null, errorJson(saved), caller.id(), ts(now));
+            // A first connection gets the password-recovery draft (a reconnect keeps what the tenant has)
+            PasswordRecoveryTemplate.seedDraft(jdbc, json, tenant, waba, caller.id(), now);
             audit(caller, "saved", fields, saved == null ? "ok" : "saved_with_meta_error");
         });
         return view(find(pnid).orElseThrow());
@@ -499,7 +501,20 @@ public class WhatsAppNumberService {
         return new NumberView(r.phoneNumberId(), r.wabaId(), r.accessTokenEnc() != null, r.displayPhone(), r.verifiedName(),
                 r.registeredAt(), r.subscribedAt(), r.lastCheckAt(), r.lastCheckOk(), r.lastError(), r.updatedAt(), r.updatedBy(),
                 r.label(), r.isDefault(), r.metaApp(), r.tokenSource(), r.tokenExpiresAt(), r.disconnectedAt(),
-                r.disconnectReason(), r.businessId(), r.coexistence(), r.answersFirst());
+                r.disconnectReason(), r.businessId(), r.coexistence(), r.answersFirst(), tokenUnreadable(r));
+    }
+
+    /** True when a token is saved but can't be decrypted (CRM_ENCRYPTION_KEY changed). Never returns the token. */
+    private boolean tokenUnreadable(Row r) {
+        if (r.accessTokenEnc() == null || !cipher.ready()) {
+            return false;
+        }
+        try {
+            cipher.decrypt(r.accessTokenEnc());
+            return false;
+        } catch (RuntimeException e) {
+            return true;
+        }
     }
 
     private String readToken(Row row) {

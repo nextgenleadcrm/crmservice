@@ -99,6 +99,20 @@ class WhatsAppNumberIT {
         defaultMeta();
     }
 
+    @Test
+    void a_saved_token_that_cannot_be_decrypted_is_flagged_and_never_returned() throws Exception {
+        inTenant(() -> numbers.save(admin, request(PNID, PIN)));
+        assertThat(inTenant(() -> numbers.list(admin)).get(0).tokenUnreadable()).isFalse();
+
+        // CRM_ENCRYPTION_KEY changed since the token was saved: the stored value no longer decrypts
+        jdbc.update("UPDATE acmedata.whatsapp_config SET access_token_enc = ? WHERE phone_number_id = ?", "not-a-valid-ciphertext", PNID);
+
+        NumberView view = inTenant(() -> numbers.list(admin)).get(0);
+        assertThat(view.tokenUnreadable()).isTrue();
+        assertThat(view.accessTokenSet()).isTrue();
+        assertThat(json.writeValueAsString(view)).doesNotContain(TOKEN).doesNotContain("not-a-valid-ciphertext");
+    }
+
     private UserRef userRef(String email, String role) {
         return new UserRef(jdbc.queryForObject("SELECT id FROM common.users WHERE email = ?", UUID.class, email), role);
     }
